@@ -13,9 +13,9 @@ import sys
 import weakref
 from typing import ClassVar
 
-from beavr_sim.scenes import SceneId
-
-from beavr_desktop.config.config import SimServerConfig, TeleopClientConfig
+from beavr_configs.sim.protocol import SceneId
+from beavr_configs.sim.schemas import SimServerConfig
+from beavr_configs.teleop.schemas import TeleopClientConfig
 
 logger = logging.getLogger(__name__)
 
@@ -209,12 +209,16 @@ class ProcessManager:
         logger.info(f"🚀 Launching {key}: {' '.join(cmd)}")
 
         try:
+            log_file = open("/tmp/beavr_logs.txt", "a")
+            log_file.write(f"\n--- Launching {key} ---\n")
+            log_file.flush()
+
             process = subprocess.Popen(
                 cmd,
-                stdout=subprocess.PIPE,
+                stdout=log_file,
                 stderr=subprocess.STDOUT,
                 text=True,
-                start_new_session=True,  # Create new process group for reliable cleanup
+                start_new_session=True,
             )
             self._processes[key] = process
             logger.info(f"✅ {key} started (PID: {process.pid})")

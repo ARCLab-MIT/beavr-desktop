@@ -7,12 +7,13 @@ import logging
 from dataclasses import dataclass, field
 from enum import Enum
 
-from beavr_configs import HAND_SIDE_STR
+from beavr_configs.robot.enums import HAND_SIDE_STR
+from beavr_configs.session.schemas import SessionConfig
+from beavr_configs.sim.protocol import SceneId
+from beavr_configs.sim.schemas import ComposedRobot, SimServerConfig
+from beavr_configs.teleop.schemas import TeleopClientConfig
 from beavr_network.network.utils import wait_for_server_ready
 from beavr_network.schemas.fbs.teleop.HandSide import HandSide
-from beavr_sim.scenes import ComposedRobot, SceneId
-
-from beavr_desktop.config.config import SessionConfig, SimServerConfig, TeleopClientConfig
 
 from .manager import ProcessManager
 

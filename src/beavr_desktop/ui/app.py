@@ -7,15 +7,18 @@ Provides a GUI for:
 """
 
 import streamlit as st
-from beavr_configs import HAND_SIDE_ENUM
+from beavr_configs.robot.enums import HAND_SIDE_ENUM
+from beavr_configs.teleop.defaults import DEFAULT_HOST_ADDRESS
+from beavr_configs.teleop.schemas import TeleopClientConfig
 from beavr_network.schemas.fbs.teleop.HandSide import HandSide
-
-from beavr_desktop.session.manager import ProcessManager
-from beavr_desktop.session.orchestrator import SessionOrchestrator, SessionState
-from beavr_desktop.ui.robot_selector import (
+from beavr_sim.scenes import (
     get_composed_robot_by_name,
     list_composed_robots,
 )
+
+from beavr_desktop.config.connections.check_connection import check_vr_connection
+from beavr_desktop.session.manager import ProcessManager
+from beavr_desktop.session.orchestrator import SessionOrchestrator, SessionState
 
 # Page config
 st.set_page_config(
@@ -100,6 +103,26 @@ with st.sidebar:
 
     st.divider()
 
+    st.subheader("🎮 Input Configuration")
+
+    # Input Device Selection
+    input_options = ["VR Headset", "Controller", "Keyboard"]
+    selected_input = st.selectbox(
+        "Input Device",
+        input_options,
+        index=0,
+        help="Select the primary input device",
+    )
+
+    # Host Address Configuration
+    host_address = st.text_input(
+        "Host Address",
+        value=DEFAULT_HOST_ADDRESS,
+        help="IP address of this machine (for VR connection)",
+    )
+
+    st.divider()
+
     # Advanced settings
     with st.expander("🔧 Advanced Settings", expanded=False):
         use_viewer = st.checkbox("Enable Sim Viewer", value=True)
@@ -135,6 +158,27 @@ with col1:
         # Start button - disabled if already running
         start_disabled = status.state not in (SessionState.IDLE, SessionState.ERROR)
 
+        # VR Connection Check Logic
+        vr_connected = False
+        if selected_input == "VR Headset" and not start_disabled:
+            # Check connection status
+            # We use a placeholder to show status
+            status_container = st.empty()
+
+            # Simple check (non-blocking) - requires user to refresh or rely on frequent re-runs
+            # In Streamlit, automatic continuous polling can be tricky without `st.rerun` loop which is heavy.
+            # We will do a check right now.
+            vr_connected = check_vr_connection()
+
+            if vr_connected:
+                status_container.markdown(":green[**VR Connected**]")
+            else:
+                status_container.markdown(":red[**VR Not Connected**] (Waiting for headset...)")
+                start_disabled = True
+                # Optional: Add a refresh button or rely on manual refresh
+                if st.button("Check Connection", key="check_vr"):
+                    st.rerun()
+
         if st.button(
             "Start Session",
             disabled=start_disabled,
@@ -143,9 +187,17 @@ with col1:
         ):
             if selected_robot:
                 with st.spinner("Starting session..."):
+                    # Create custom teleop config with user inputs
+                    teleop_config = TeleopClientConfig(
+                        host_address=host_address,
+                        robot_interface=True,
+                        input_device=selected_input.lower().replace(" ", "_"),
+                    )
+
                     success, msg = orchestrator.start_session(
                         composed_robot=selected_robot,
                         laterality=selected_laterality,
+                        teleop_config=teleop_config,
                     )
                     if success:
                         st.success(msg)
