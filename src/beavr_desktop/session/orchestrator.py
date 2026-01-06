@@ -7,9 +7,9 @@ import logging
 from dataclasses import dataclass, field
 from enum import Enum
 
-from beavr_configs.robot.enums import HAND_SIDE_STR
-from beavr_configs.session.schemas import SessionConfig
-from beavr_configs.sim.protocol import SceneId
+from beavr_configs.desktop.schemas import SessionConfig
+from beavr_configs.shared.enums import HAND_SIDE_STR
+from beavr_configs.sim.protocol import DiscoveryCommand, SceneId
 from beavr_configs.sim.schemas import ComposedRobot, SimServerConfig
 from beavr_configs.teleop.schemas import TeleopClientConfig
 from beavr_network.network.utils import wait_for_server_ready
@@ -40,7 +40,7 @@ class SessionInfo:
     scene: SceneId | None = None
     laterality: HandSide = HandSide.right
     sim_host: str = ""
-    manifest_port: int = 0
+    discovery_port: int = 0
     observation_port: int = 0
     action_port: int = 0
 
@@ -57,7 +57,7 @@ class SessionInfo:
             scene=config.scene,
             laterality=config.laterality,
             sim_host=config.sim.host,
-            manifest_port=config.sim.manifest_port,
+            discovery_port=config.sim.discovery_port,
             observation_port=config.sim.observation_port,
             action_port=config.sim.action_port,
         )
@@ -80,7 +80,7 @@ class SessionOrchestrator:
 
     Handles the startup sequence:
     1. Start sim server with selected scene/robots
-    2. Wait for sim server to be ready (manifest responding)
+    2. Wait for sim server to be ready (discovery responding)
     3. Start teleop client connecting to sim server
     4. Monitor health of both processes
 
@@ -192,10 +192,11 @@ class SessionOrchestrator:
             self._state = SessionState.WAITING_FOR_SIM
             is_ready = wait_for_server_ready(
                 host="127.0.0.1",
-                port=sim_config.manifest_port,
+                port=sim_config.discovery_port,
                 timeout_sec=self.SIM_STARTUP_TIMEOUT_SEC,
                 check_interval_sec=self.SIM_READY_CHECK_INTERVAL_SEC,
                 is_alive_callback=lambda: self._pm.is_running("sim"),
+                command=DiscoveryCommand,
             )
             if not is_ready:
                 self._pm.stop("sim")

@@ -143,7 +143,7 @@ class ProcessManager:
             f"--host={config.host}",
             f"--observation_port={config.observation_port}",
             f"--action_port={config.action_port}",
-            f"--manifest_port={config.manifest_port}",
+            f"--discovery_port={config.discovery_port}",
             f"--use_viewer={config.use_viewer}",
         ]
 
@@ -188,10 +188,10 @@ class ProcessManager:
             f"--robot_name={robot_name_str}",
             f"--laterality={laterality}",
             f"--sim_env={config.sim_env}",
-            f"--external_sim={config.external_sim}",
             f"--host_address={config.host_address}",
             f"--operate={config.operate}",
             f"--robot_interface={config.robot_interface}",
+            f"--input_device={config.input_device}",
         ]
 
         return self._launch(key, cmd)
