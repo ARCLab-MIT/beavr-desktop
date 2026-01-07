@@ -7,10 +7,9 @@ Provides a GUI for:
 """
 
 import streamlit as st
-from beavr_configs.shared.enums import HAND_SIDE_ENUM
+from beavr_configs.shared.enums import HandSide
 from beavr_configs.teleop.protocol import DEFAULT_HOST_ADDRESS
 from beavr_configs.teleop.schemas import TeleopClientConfig
-from beavr_network.schemas.fbs.teleop.HandSide import HandSide
 from beavr_sim.scenes import (
     get_composed_robot_by_name,
     list_composed_robots,
@@ -88,7 +87,7 @@ with st.sidebar:
 
     # Laterality selection
     # Use config map keys for display (right, left, bimanual)
-    laterality_options = list(HAND_SIDE_ENUM.keys())
+    laterality_options = [v.name for v in HandSide]
     # Default to right (which is what we set in config)
     default_idx = HandSide.right
 
@@ -99,7 +98,7 @@ with st.sidebar:
         help="Which hand(s) to use for teleoperation",
     )
     # Convert back to enum for orchestrator
-    selected_laterality = HAND_SIDE_ENUM[selected_laterality_str]
+    selected_laterality = HandSide[selected_laterality_str]
 
     st.divider()
 

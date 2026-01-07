@@ -173,25 +173,45 @@ class ProcessManager:
         Returns:
             Tuple of (success, message)
         """
+        import tempfile
+
+        import draccus
+        from beavr_configs.shared.enums import HandSide
+        from beavr_configs.teleop.session import TeleopSession
+
         key = "teleop"
         if self.is_running(key):
             return False, "Teleop already running"
 
         config = config or TeleopClientConfig()
-        robot_name_str = ",".join(robot_names)
 
-        # Build command - all arguments derived from config
+        # Build TeleopSession from inputs
+        session = TeleopSession(
+            robot_names=robot_names,
+            laterality=HandSide[laterality],
+            sim_env=config.sim_env,
+            host_address=config.host_address,
+            operate=config.operate,
+            robot_interface=config.robot_interface,
+        )
+
+        import json
+
+        # Write session config to temp file (JSON handles IntEnum automatically)
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".json", delete=False, prefix="beavr_session_"
+        ) as f:
+            json.dump(draccus.encode(session), f, indent=2)
+            config_path = f.name
+
+        logger.info(f"📝 Wrote session config to {config_path}")
+
+        # Build command with config path
         cmd = [
             sys.executable,  # Use same Python as current process
             "-m",
             "beavr_teleop.teleop.main",
-            f"--robot_name={robot_name_str}",
-            f"--laterality={laterality}",
-            f"--sim_env={config.sim_env}",
-            f"--host_address={config.host_address}",
-            f"--operate={config.operate}",
-            f"--robot_interface={config.robot_interface}",
-            f"--input_device={config.input_device}",
+            f"--config_path={config_path}",
         ]
 
         return self._launch(key, cmd)

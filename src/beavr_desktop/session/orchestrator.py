@@ -8,12 +8,11 @@ from dataclasses import dataclass, field
 from enum import Enum
 
 from beavr_configs.desktop.schemas import SessionConfig
-from beavr_configs.shared.enums import HAND_SIDE_STR
+from beavr_configs.shared.enums import HandSide
 from beavr_configs.sim.protocol import DiscoveryCommand, SceneId
 from beavr_configs.sim.schemas import ComposedRobot, SimServerConfig
 from beavr_configs.teleop.schemas import TeleopClientConfig
 from beavr_network.network.utils import wait_for_server_ready
-from beavr_network.schemas.fbs.teleop.HandSide import HandSide
 
 from .manager import ProcessManager
 
@@ -47,7 +46,7 @@ class SessionInfo:
     @property
     def laterality_str(self) -> str:
         """Get string representation of laterality."""
-        return HAND_SIDE_STR[self.laterality]
+        return self.laterality.name
 
     @classmethod
     def from_config(cls, config: SessionConfig) -> "SessionInfo":
@@ -174,7 +173,7 @@ class SessionOrchestrator:
         self._current_info = SessionInfo.from_config(self._current_config)
 
         # Convert laterality to string for CLI args
-        laterality_str = HAND_SIDE_STR[laterality]
+        laterality_str = laterality.name
 
         try:
             # Step 1: Start sim server
