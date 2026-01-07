@@ -176,7 +176,7 @@ class ProcessManager:
         import tempfile
 
         import draccus
-        from beavr_configs.shared.enums import HandSide
+        from beavr_configs.core.enums import HandSide
         from beavr_configs.teleop.session import TeleopSession
 
         key = "teleop"

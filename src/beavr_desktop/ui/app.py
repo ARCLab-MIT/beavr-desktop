@@ -7,7 +7,7 @@ Provides a GUI for:
 """
 
 import streamlit as st
-from beavr_configs.shared.enums import HandSide
+from beavr_configs.core.enums import HandSide
 from beavr_configs.teleop.protocol import DEFAULT_HOST_ADDRESS
 from beavr_configs.teleop.schemas import TeleopClientConfig
 from beavr_sim.scenes import (

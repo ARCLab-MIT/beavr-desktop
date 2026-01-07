@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 
 from beavr_configs.desktop.schemas import SessionConfig
-from beavr_configs.shared.enums import HandSide
+from beavr_configs.core.enums import HandSide
 from beavr_configs.sim.protocol import DiscoveryCommand, SceneId
 from beavr_configs.sim.schemas import ComposedRobot, SimServerConfig
 from beavr_configs.teleop.schemas import TeleopClientConfig
