@@ -159,14 +159,16 @@ class SessionOrchestrator:
             # 2. If not running, attempt to start it
             logger.info("🚢 LiveKit server not found. Attempting to start via docker compose...")
 
-            # We assume docker-compose.livekit.yml is in the project root
-            # For simplicity, we search for it in standard locations relative to repo root
+            # Find docker-compose.livekit.yml in beavr-network package
+            from importlib.resources import files
+
+            compose_path = files("beavr_network") / "../../docker/docker-compose.livekit.yml"
+            # Resolve to actual path
+            compose_path = compose_path.resolve() if hasattr(compose_path, "resolve") else str(compose_path)
+
             from pathlib import Path
 
-            # Try to find the root beavr directory
-            # orchestrator is in repos/beavr-desktop/src/beavr_desktop/session/
-            root_dir = Path(__file__).parents[5]
-            compose_path = root_dir / "docker-compose.livekit.yml"
+            compose_path = Path(str(compose_path))
 
             if not compose_path.exists():
                 return False, f"Could not find LiveKit compose file at {compose_path}"
