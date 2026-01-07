@@ -1,15 +1,12 @@
-"""Session orchestration for BEAVR teleop.
-
-Coordinates startup/shutdown of sim server, teleop client, and their communication.
-"""
-
+import json
 import logging
 from dataclasses import dataclass, field
 from enum import Enum
 
-from beavr_configs.desktop.schemas import SessionConfig
+import zmq
 from beavr_configs.core.enums import HandSide
-from beavr_configs.sim.protocol import DiscoveryCommand, SceneId
+from beavr_configs.desktop.schemas import SessionConfig
+from beavr_configs.sim.protocol import DiscoveryCommand, SceneId, SimSettingsCommand
 from beavr_configs.sim.schemas import ComposedRobot, SimServerConfig
 from beavr_configs.teleop.schemas import TeleopClientConfig
 from beavr_network.network.utils import wait_for_server_ready
@@ -74,6 +71,44 @@ class SessionStatus:
     info: SessionInfo | None = None
 
 
+class SimSettingsClient:
+    """Client for communicating with SimSettingsServer."""
+
+    def __init__(self, host: str, port: int, context: zmq.Context | None = None):
+        self._host = host
+        self._port = port
+        self._context = context or zmq.Context.instance()
+        self._socket: zmq.Socket | None = None
+
+    def _get_socket(self) -> zmq.Socket:
+        if self._socket is None:
+            self._socket = self._context.socket(zmq.REQ)
+            self._socket.setsockopt(zmq.RCVTIMEO, 2000)  # 2s timeout
+            self._socket.setsockopt(zmq.SNDTIMEO, 2000)
+            self._socket.connect(f"tcp://{self._host}:{self._port}")
+        return self._socket
+
+    def send_command(self, cmd: SimSettingsCommand, payload: dict | None = None) -> dict:
+        """Send a command to the sim server."""
+        try:
+            socket = self._get_socket()
+            msg = cmd.value
+            if payload:
+                msg += f" {json.dumps(payload)}"
+            socket.send_string(msg)
+            response = socket.recv_string()
+            return json.loads(response)
+        except Exception as e:
+            logger.error(f"Error sending command {cmd}: {e}")
+            self._socket = None  # Force reconnect on next try
+            return {"error": str(e)}
+
+    def close(self):
+        if self._socket:
+            self._socket.close()
+            self._socket = None
+
+
 class SessionOrchestrator:
     """Orchestrates a complete teleop session lifecycle.
 
@@ -103,6 +138,53 @@ class SessionOrchestrator:
         self._current_config: SessionConfig | None = None
         self._current_info: SessionInfo | None = None
         self._error_message: str | None = None
+        self._settings_client: SimSettingsClient | None = None
+
+    def ensure_livekit_server(self) -> tuple[bool, str]:
+        """Ensure the LiveKit Docker container is running.
+
+        Returns:
+            Tuple of (success, message)
+        """
+        import subprocess
+
+        try:
+            # 1. Check if container is already running
+            check_cmd = ["docker", "ps", "--filter", "name=livekit", "--format", "{{.Names}}"]
+            result = subprocess.run(check_cmd, capture_output=True, text=True, check=True)
+
+            if "livekit" in result.stdout:
+                return True, "LiveKit server is already running"
+
+            # 2. If not running, attempt to start it
+            logger.info("🚢 LiveKit server not found. Attempting to start via docker compose...")
+
+            # We assume docker-compose.livekit.yml is in the project root
+            # For simplicity, we search for it in standard locations relative to repo root
+            from pathlib import Path
+
+            # Try to find the root beavr directory
+            # orchestrator is in repos/beavr-desktop/src/beavr_desktop/session/
+            root_dir = Path(__file__).parents[5]
+            compose_path = root_dir / "docker-compose.livekit.yml"
+
+            if not compose_path.exists():
+                return False, f"Could not find LiveKit compose file at {compose_path}"
+
+            start_cmd = ["docker", "compose", "-f", str(compose_path), "up", "-d"]
+            subprocess.run(start_cmd, check=True, capture_output=True)
+
+            logger.info("✅ LiveKit server started successfully")
+            return True, "LiveKit server started"
+
+        except subprocess.CalledProcessError as e:
+            error_msg = f"Docker error: {e.stderr if e.stderr else str(e)}"
+            logger.error(f"❌ {error_msg}")
+            return False, error_msg
+        except Exception as e:
+            error_msg = f"Failed to ensure LiveKit server: {str(e)}"
+            logger.error(f"❌ {error_msg}")
+            return False, error_msg
 
     @property
     def state(self) -> SessionState:
@@ -176,6 +258,14 @@ class SessionOrchestrator:
         laterality_str = laterality.name
 
         try:
+            # Step 0: If streaming is enabled, ensure LiveKit is running
+            if sim_config.enable_streaming:
+                success, msg = self.ensure_livekit_server()
+                if not success:
+                    self._state = SessionState.ERROR
+                    self._error_message = f"LiveKit setup failed: {msg}"
+                    return False, self._error_message
+
             # Step 1: Start sim server
             self._state = SessionState.STARTING_SIM
             success, msg = self._pm.start_sim(
@@ -217,6 +307,10 @@ class SessionOrchestrator:
                 return False, self._error_message
 
             self._state = SessionState.RUNNING
+            self._settings_client = SimSettingsClient(
+                host="127.0.0.1",
+                port=sim_config.settings_port,
+            )
             logger.info(f"🚀 Session started: {composed_robot.name} ({laterality_str})")
             return True, "Session started successfully"
 
@@ -255,6 +349,57 @@ class SessionOrchestrator:
             if not sim_result[0]:
                 errors.append(f"sim: {sim_result[1]}")
             return False, f"Some components failed to stop: {'; '.join(errors)}"
+
+    def next_episode(self) -> tuple[bool, str]:
+        """Trigger next episode in simulation."""
+        if not self._settings_client:
+            return False, "Session not running"
+        res = self._settings_client.send_command(SimSettingsCommand.EPISODE_NEXT)
+        if "error" in res:
+            return False, res["error"]
+        return True, f"Started episode {res.get('episode_id')}"
+
+    def redo_episode(self) -> tuple[bool, str]:
+        """Trigger redo episode in simulation."""
+        if not self._settings_client:
+            return False, "Session not running"
+        res = self._settings_client.send_command(SimSettingsCommand.EPISODE_REDO)
+        if "error" in res:
+            return False, res["error"]
+        return True, f"Redoing episode {res.get('episode_id')}"
+
+    def start_recording(self) -> tuple[bool, str]:
+        """Start recording session in simulation."""
+        if not self._settings_client:
+            return False, "Session not running"
+        res = self._settings_client.send_command(SimSettingsCommand.START_RECORDING)
+        if "error" in res:
+            return False, res["error"]
+        return True, f"Recording started (episode {res.get('episode_id')})"
+
+    def pause_recording(self) -> tuple[bool, str]:
+        """Pause recording in simulation."""
+        if not self._settings_client:
+            return False, "Session not running"
+        res = self._settings_client.send_command(SimSettingsCommand.EPISODE_PAUSE)
+        if "error" in res:
+            return False, res["error"]
+        return True, "Recording paused"
+
+    def resume_recording(self) -> tuple[bool, str]:
+        """Resume recording in simulation."""
+        if not self._settings_client:
+            return False, "Session not running"
+        res = self._settings_client.send_command(SimSettingsCommand.EPISODE_RESUME)
+        if "error" in res:
+            return False, res["error"]
+        return True, "Recording resumed"
+
+    def get_episode_status(self) -> dict:
+        """Get current episode status from simulation."""
+        if not self._settings_client:
+            return {"error": "Session not running"}
+        return self._settings_client.send_command(SimSettingsCommand.GET_EPISODE_STATUS)
 
     def get_session_info(self) -> SessionInfo | None:
         """Get information about the current session."""

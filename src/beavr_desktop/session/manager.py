@@ -5,14 +5,17 @@ CRITICAL: This manager must NEVER leave zombie processes running.
 """
 
 import atexit
+import json
 import logging
 import os
 import signal
 import subprocess
 import sys
+import tempfile
 import weakref
 from typing import ClassVar
 
+import draccus
 from beavr_configs.sim.protocol import SceneId
 from beavr_configs.sim.schemas import SimServerConfig
 from beavr_configs.teleop.schemas import TeleopClientConfig
@@ -133,27 +136,24 @@ class ProcessManager:
             return False, "Simulation already running"
 
         config = config or SimServerConfig()
+        config.scene = scene.value
 
-        # Build command - all arguments derived from config/enums
+        # Write config to temp file
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".json", delete=False, prefix="beavr_sim_cfg_"
+        ) as f:
+            json.dump(draccus.encode(config), f, indent=2)
+            config_path = f.name
+
+        logger.info(f"📝 Wrote sim config to {config_path}")
+
+        # Build command with config path
         cmd = [
             sys.executable,  # Use same Python as current process
             "-m",
             "beavr_sim.main",
-            f"--scene={scene.value}",  # Use enum value
-            f"--host={config.host}",
-            f"--observation_port={config.observation_port}",
-            f"--action_port={config.action_port}",
-            f"--discovery_port={config.discovery_port}",
-            f"--use_viewer={config.use_viewer}",
+            f"--config_path={config_path}",
         ]
-
-        if config.enable_streaming:
-            cmd.extend(
-                [
-                    f"--enable_streaming={config.enable_streaming}",
-                    f"--stream_port={config.stream_port}",
-                ]
-            )
 
         return self._launch(key, cmd)
 
@@ -173,9 +173,6 @@ class ProcessManager:
         Returns:
             Tuple of (success, message)
         """
-        import tempfile
-
-        import draccus
         from beavr_configs.core.enums import HandSide
         from beavr_configs.teleop.session import TeleopSession
 
