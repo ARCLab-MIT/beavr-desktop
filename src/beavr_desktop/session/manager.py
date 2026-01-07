@@ -187,7 +187,7 @@ class ProcessManager:
             robot_names=robot_names,
             laterality=HandSide[laterality],
             sim_env=config.sim_env,
-            host_address=config.host_address,
+            teleop_host=config.host_address,
             operate=config.operate,
             robot_interface=config.robot_interface,
         )

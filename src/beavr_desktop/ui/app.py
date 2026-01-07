@@ -18,7 +18,7 @@ from beavr_sim.scenes import (
     list_composed_robots,
 )
 
-from beavr_desktop.config.connections.check_connection import check_vr_connection
+from beavr_configs.teleop import check_vr_connection
 from beavr_desktop.session.manager import ProcessManager
 from beavr_desktop.session.orchestrator import SessionOrchestrator, SessionState
 
@@ -117,8 +117,8 @@ with st.sidebar:
     )
 
     # Host Address Configuration
-    host_address = st.text_input(
-        "Host Address",
+    teleop_host = st.text_input(
+        "Teleop Host",
         value=DEFAULT_HOST_ADDRESS,
         help="IP address of this machine (for VR connection)",
     )
@@ -235,7 +235,7 @@ with col1:
                 with st.spinner("Starting session..."):
                     # ... (Your existing Start Logic) ...
                     teleop_config = TeleopClientConfig(
-                        host_address=host_address,
+                        host_address=teleop_host,
                         robot_interface=True,
                         input_device=selected_input.lower().replace(" ", "_"),
                     )
