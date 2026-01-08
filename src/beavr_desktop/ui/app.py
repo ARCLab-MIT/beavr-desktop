@@ -7,6 +7,7 @@ Provides a GUI for:
 """
 
 from datetime import datetime
+from pathlib import Path
 
 import streamlit as st
 from beavr_configs.core.enums import Command, HandSide
@@ -54,6 +55,37 @@ st.markdown(
         align-items: center;
         justify-content: center;
         min-height: 80px;
+    }
+    /* Recording View full-screen styles */
+    .recording-view-container {
+        width: 100%;
+        padding: 16px;
+    }
+    .recording-status-badge {
+        display: inline-block;
+        padding: 4px 12px;
+        border-radius: 16px;
+        font-weight: bold;
+        font-size: 14px;
+        margin-bottom: 8px;
+    }
+    .badge-recording {
+        background: #ff4444;
+        color: white;
+        animation: pulse 1.5s infinite;
+    }
+    .badge-paused {
+        background: #ffaa00;
+        color: black;
+    }
+    .badge-idle {
+        background: #888888;
+        color: white;
+    }
+    @keyframes pulse {
+        0% { opacity: 1; }
+        50% { opacity: 0.7; }
+        100% { opacity: 1; }
     }
 </style>
 """,
@@ -194,6 +226,8 @@ with st.sidebar:
         value=3,
         help="Seconds to wait before recording starts",
     )
+    # Store in session state for Recording View access
+    st.session_state["countdown_break"] = countdown_break
 
     # Get the current date and time
     now = datetime.now()
@@ -208,13 +242,18 @@ with st.sidebar:
         help="Directory where LeRobot dataset will be stored",
     )
 
+    # Store the current dataset dir for post-recording push
+    if enable_recording:
+        st.session_state["current_dataset_dir"] = dataset_dir
+
+    # Hugging Face Hub configuration
     st.divider()
     st.subheader("☁️ Hugging Face Hub")
     push_to_hub_enabled = st.toggle(
         "Push to Hub after recording",
         value=False,
         disabled=not enable_recording,
-        help="Finalized dataset will be automatically pushed to HF Hub after recording stops",
+        help="Dataset will be pushed to HF Hub after recording stops",
     )
 
     if push_to_hub_enabled:
@@ -225,12 +264,18 @@ with st.sidebar:
                 value=st.session_state.get("hf_repo_id", ""),
                 placeholder="username/dataset-name",
                 help="Hugging Face repository ID to push to",
-                label_visibility="collapsed" if st.session_state.get("hf_repo_id") else "visible",
+                disabled=status.state == SessionState.RUNNING,
             )
         with vcol2:
-            if st.button("Validate", disabled=not hf_repo_id or status.state != SessionState.RUNNING):
+            if st.button(
+                "Validate",
+                disabled=not hf_repo_id or status.state == SessionState.RUNNING,
+            ):
                 with st.spinner("Validating..."):
-                    success, msg = orchestrator.validate_hub_access(hf_repo_id)
+                    # Validate using the static method (doesn't need running session)
+                    from beavr_sim.recording.dataset_recorder import DatasetRecorder
+
+                    success, msg = DatasetRecorder.validate_hub_access(hf_repo_id)
                     st.session_state["hub_validated"] = success
                     st.session_state["hub_validation_message"] = msg
                 st.rerun()
@@ -243,26 +288,15 @@ with st.sidebar:
             st.success(st.session_state.get("hub_validation_message"))
         elif st.session_state.get("hub_validation_message"):
             st.error(st.session_state.get("hub_validation_message"))
+
+        # Note about validation
+        if not st.session_state.get("hub_validated") and hf_repo_id:
+            st.caption("⚠️ Click Validate before starting the session")
     else:
         st.session_state["push_to_hub_enabled"] = False
         st.session_state["hub_validated"] = False
         st.session_state["hub_validation_message"] = ""
 
-    # Manual push button (only shown if recording finished)
-    # This remains as a fallback for manually pushing a finalized dataset
-    with st.expander("Manual Push", expanded=False):
-        st.caption(f"Target: {st.session_state.get('hf_repo_id', 'Not configured')}")
-        if st.button(
-            "Push to Hub now",
-            disabled=status.state != SessionState.RUNNING,
-            help="Push the finalized dataset to the Hugging Face Hub using the current configuration",
-        ):
-            with st.spinner("Pushing to Hub..."):
-                success, msg = orchestrator.push_to_hub()
-                if success:
-                    st.success(msg)
-                else:
-                    st.error(msg)
 
 # Main content area
 col1, col2 = st.columns([2, 1])
@@ -347,6 +381,9 @@ with col1:
                     )
                     if success:
                         st.success(msg)
+                        # Track if this is a recording session for tab navigation
+                        st.session_state["recording_session_active"] = enable_recording
+                        st.session_state["stream_resolution"] = (res_w, res_h)
                     else:
                         st.error(msg)
                 st.rerun()
@@ -364,178 +401,23 @@ with col1:
                 success, msg = orchestrator.stop_session()
                 if success:
                     st.success(msg)
+                    # Clear recording session state
+                    st.session_state["recording_session_active"] = False
+                    st.session_state["show_push_dialog"] = False
                 else:
                     st.error(msg)
             st.rerun()
 
     # Recording Control Panel (only show if recording is enabled and session running)
-    if status.state == SessionState.RUNNING:
+    # This now only shows a minimal status when NOT in recording view tab
+    if status.state == SessionState.RUNNING and not st.session_state.get("recording_session_active"):
+        # Non-recording session: show basic recording status
         st.divider()
-        st.subheader("📼 Recording Control")
-
-        # Get current episode status
         episode_status = orchestrator.get_episode_status()
-
         if "error" not in episode_status:
-            # Display current status
             ep_state = episode_status.get("state", "unknown")
-            ep_id = episode_status.get("episode_id", 0)
-            frame_count = episode_status.get("frame_count", 0)
-
-            # Status indicator
-            if ep_state == "idle":
-                st.info("🔴 Recording not started. Click 'Start Recording' to begin.")
-            elif ep_state == "recording":
-                st.success(f"🔴 **Recording** Episode {ep_id} ({frame_count} frames)")
-            elif ep_state == "paused":
-                st.warning(f"⏸️ **Paused** Episode {ep_id} ({frame_count} frames)")
-            else:
-                st.info(f"Status: {ep_state}")
-
-            # Persistent Finalization/Push Indicators
-            if st.session_state.get("dataset_finalizing"):
-                st.warning("⏳ Dataset is still finalizing (moving moov atom, writing metadata)...")
-            if st.session_state.get("dataset_pushing"):
-                st.warning(f"☁️ Pushing dataset to Hub: {st.session_state.get('hf_repo_id')}...")
-
-            # Control buttons
-            rec_col1, rec_col2, rec_col3, rec_col4 = st.columns(4)
-
-            with rec_col1:
-                if ep_state == "idle":
-                    # Disable if hub push enabled but not validated
-                    rec_start_disabled = st.session_state.get(
-                        "push_to_hub_enabled", False
-                    ) and not st.session_state.get("hub_validated", False)
-
-                    help_msg = "Validate Hub repo first" if rec_start_disabled else "Start Recording"
-
-                    if st.button(
-                        "🎬 Start Recording",
-                        use_container_width=True,
-                        type="primary",
-                        disabled=rec_start_disabled,
-                        help=help_msg,
-                    ):
-                        orchestrator.send_teleop_command(Command.reset)
-                        st.session_state["countdown_active"] = True
-                        st.session_state["countdown_remaining"] = countdown_break
-                        st.session_state["pending_start_recording"] = True
-                        st.session_state["dataset_finalizing"] = False
-                        st.session_state["dataset_pushing"] = False
-                        st.rerun()
-                elif ep_state == "paused":
-                    if st.button("▶️ Resume", use_container_width=True):
-                        success, msg = orchestrator.resume_recording()
-                        if success:
-                            st.toast(msg)
-                        else:
-                            st.error(msg)
-                        st.rerun()
-                else:
-                    if st.button("⏸️ Pause", use_container_width=True):
-                        success, msg = orchestrator.pause_recording()
-                        if success:
-                            st.toast(msg)
-                        else:
-                            st.error(msg)
-                        st.rerun()
-
-            with rec_col2:
-                if st.button(
-                    "✅ Next Episode",
-                    use_container_width=True,
-                    disabled=(ep_state == "idle"),
-                    help="Save current episode and start next one",
-                ):
-                    # Pause current recording before transition
-                    orchestrator.pause_recording()
-                    # Transition to next episode in PAUSED state
-                    success, msg = orchestrator.next_episode(paused=True)
-                    if success:
-                        orchestrator.send_teleop_command(Command.reset)
-                        st.session_state["countdown_active"] = True
-                        st.session_state["countdown_remaining"] = countdown_break
-                        st.session_state["pending_resume"] = True
-                    else:
-                        st.error(msg)
-                        orchestrator.resume_recording()  # Resume if failed
-                    st.rerun()
-
-            with rec_col3:
-                if st.button(
-                    "🔄 Redo Episode",
-                    use_container_width=True,
-                    disabled=(ep_state == "idle"),
-                    help="Discard current episode and redo it",
-                ):
-                    success, msg = orchestrator.redo_episode()
-                    if success:
-                        st.toast(msg)
-                    else:
-                        st.error(msg)
-                    st.rerun()
-
-            with rec_col4:
-                if st.button(
-                    "⏹️ Stop Recording",
-                    use_container_width=True,
-                    disabled=(ep_state == "idle"),
-                    help="Save current episode and finalize dataset (required for valid LeRobot dataset)",
-                ):
-                    with st.spinner("Finalizing dataset..."):
-                        st.session_state["dataset_finalizing"] = True
-                        success, msg = orchestrator.stop_recording()
-                        st.session_state["dataset_finalizing"] = False
-
-                    if success:
-                        st.success(msg)
-                        # Automatic push to hub if enabled and validated
-                        if st.session_state.get("push_to_hub_enabled") and st.session_state.get(
-                            "hub_validated"
-                        ):
-                            repo_id = st.session_state.get("hf_repo_id")
-                            with st.spinner("Pushing to Hub..."):
-                                st.session_state["dataset_pushing"] = True
-                                push_success, push_msg = orchestrator.push_to_hub()
-                                st.session_state["dataset_pushing"] = False
-                                if push_success:
-                                    st.success(f"🚀 {push_msg}")
-                                else:
-                                    st.error(f"❌ Push failed: {push_msg}")
-                    else:
-                        st.session_state["dataset_finalizing"] = False
-                        st.error(msg)
-                    st.rerun()
-
-            # Countdown display (shown below buttons, not over stream)
-            if st.session_state.get("countdown_active", False):
-                remaining = st.session_state.get("countdown_remaining", 0)
-                if remaining > 0:
-                    st.markdown(
-                        f'<div class="countdown-container"><div class="countdown-text">Starting in {remaining}...</div></div>',
-                        unsafe_allow_html=True,
-                    )
-                    import time
-
-                    time.sleep(1)
-                    st.session_state["countdown_remaining"] = remaining - 1
-                    st.rerun()
-                else:
-                    # Countdown finished
-                    st.session_state["countdown_active"] = False
-                    if st.session_state.get("pending_start_recording", False):
-                        st.session_state["pending_start_recording"] = False
-                        success, msg = orchestrator.start_recording()
-                        if success:
-                            st.toast("Recording started!")
-                        else:
-                            st.error(msg)
-                    elif st.session_state.get("pending_resume", False):
-                        st.session_state["pending_resume"] = False
-                        orchestrator.resume_recording()
-                        st.toast(f"Episode {ep_id} started!")
-                    st.rerun()
+            if ep_state != "idle":
+                st.info(f"Recording status: {ep_state}")
         else:
             st.caption("Recording not enabled for this session")
 
@@ -543,7 +425,7 @@ with col1:
     if status.error:
         st.error(f"**Error:** {status.error}")
 
-    # Session info when running
+    # Session info when running (only in control panel, not recording view)
     if status.state == SessionState.RUNNING and status.info:
         st.divider()
         st.subheader("📊 Session Info")
@@ -553,27 +435,17 @@ with col1:
 
         with info_col1:
             st.metric("Robots", ", ".join(info.robots))
-            # Display laterality string from session info
             st.metric("Laterality", info.laterality_str.title())
 
         with info_col2:
             st.metric("Scene", info.scene.value if info.scene else "unknown")
             st.caption(f"Ports: Action={info.action_port}, Obs={info.observation_port}")
 
-    # Video Stream
-    if status.state == SessionState.RUNNING:
+    # Video Stream (for non-recording sessions)
+    if status.state == SessionState.RUNNING and not st.session_state.get("recording_session_active"):
         st.divider()
-
-        # Get current episode state for visual feedback
-        ep_status = orchestrator.get_episode_status()
-        is_recording = ep_status.get("state") == "recording"
-
-        if is_recording:
-            st.subheader("📺 Simulation Camera 🔴 RECORDING")
-        else:
-            st.subheader("📺 Simulation Camera")
-
-        stream_url = "http://localhost:8080"  # Default port
+        st.subheader("📺 Simulation Camera")
+        stream_url = "http://localhost:8080"
         st.components.v1.iframe(stream_url, height=500, scrolling=True)
 
 with col2:
@@ -611,6 +483,248 @@ with col2:
     # Future: Add more status indicators
     st.divider()
     st.caption("Tip: Use the VR headset to control the robot hands")
+
+# =============================================================================
+# Recording View - Full screen video with episode controls
+# Displayed when recording session is active
+# =============================================================================
+if status.state == SessionState.RUNNING and st.session_state.get("recording_session_active"):
+    st.divider()
+    st.header("📺 Recording View")
+
+    # Get current episode status
+    episode_status = orchestrator.get_episode_status()
+    ep_state = episode_status.get("state", "unknown") if "error" not in episode_status else "idle"
+    ep_id = episode_status.get("episode_id", 0) if "error" not in episode_status else 0
+    frame_count = episode_status.get("frame_count", 0) if "error" not in episode_status else 0
+
+    # Recording status badge
+    if ep_state == "recording":
+        st.markdown(
+            '<span class="recording-status-badge badge-recording">🔴 RECORDING</span>',
+            unsafe_allow_html=True,
+        )
+    elif ep_state == "paused":
+        st.markdown(
+            '<span class="recording-status-badge badge-paused">⏸️ PAUSED</span>',
+            unsafe_allow_html=True,
+        )
+    else:
+        st.markdown(
+            '<span class="recording-status-badge badge-idle">⚫ IDLE</span>',
+            unsafe_allow_html=True,
+        )
+
+    # Episode info
+    if ep_state != "idle":
+        st.caption(f"Episode {ep_id} • {frame_count} frames")
+
+    # Full-screen video stream with margins
+    stream_url = "http://localhost:8080"
+    # Calculate height based on aspect ratio and available width
+    # Use stored resolution or default to 16:9
+    res = st.session_state.get("stream_resolution", (1280, 720))
+    aspect_ratio = res[1] / res[0] if res[0] > 0 else 0.5625
+    # Target ~90% of viewport width with margin, estimate ~800px effective width
+    stream_height = int(min(800, 1200) * aspect_ratio) + 50  # Add some padding
+    st.components.v1.iframe(stream_url, height=stream_height, scrolling=False)
+
+    st.divider()
+
+    # Countdown display (if active)
+    if st.session_state.get("countdown_active", False):
+        remaining = st.session_state.get("countdown_remaining", 0)
+        if remaining > 0:
+            st.markdown(
+                f'<div class="countdown-container"><div class="countdown-text">Starting in {remaining}...</div></div>',
+                unsafe_allow_html=True,
+            )
+            import time
+
+            time.sleep(1)
+            st.session_state["countdown_remaining"] = remaining - 1
+            st.rerun()
+        else:
+            # Countdown finished - start/resume recording
+            st.session_state["countdown_active"] = False
+            if st.session_state.get("pending_start_recording", False):
+                st.session_state["pending_start_recording"] = False
+                # Resume teleop movement first
+                orchestrator.send_teleop_command(Command.resume)
+                success, msg = orchestrator.start_recording()
+                if success:
+                    st.toast("Recording started!")
+                else:
+                    st.error(msg)
+            elif st.session_state.get("pending_resume", False):
+                st.session_state["pending_resume"] = False
+                # Resume teleop movement first
+                orchestrator.send_teleop_command(Command.resume)
+                orchestrator.resume_recording()
+                st.toast(f"Episode {ep_id} started!")
+            st.rerun()
+
+    # Episode control buttons
+    st.subheader("🎬 Episode Controls")
+    rec_col1, rec_col2, rec_col3, rec_col4 = st.columns(4)
+
+    # Read sidebar countdown_break value from session state or use default
+    countdown_val = st.session_state.get("countdown_break", 3)
+
+    with rec_col1:
+        if ep_state == "idle":
+            if st.button(
+                "🎬 Start Recording",
+                use_container_width=True,
+                type="primary",
+                key="rec_start_btn",
+            ):
+                orchestrator.send_teleop_command(Command.reset)
+                st.session_state["countdown_active"] = True
+                st.session_state["countdown_remaining"] = countdown_val
+                st.session_state["pending_start_recording"] = True
+                st.session_state["dataset_finalizing"] = False
+                st.session_state["show_push_dialog"] = False
+                st.rerun()
+        elif ep_state == "paused":
+            if st.button("▶️ Resume", use_container_width=True, key="rec_resume_btn"):
+                success, msg = orchestrator.resume_recording()
+                if success:
+                    st.toast(msg)
+                else:
+                    st.error(msg)
+                st.rerun()
+        else:
+            if st.button("⏸️ Pause", use_container_width=True, key="rec_pause_btn"):
+                success, msg = orchestrator.pause_recording()
+                if success:
+                    st.toast(msg)
+                else:
+                    st.error(msg)
+                st.rerun()
+
+    with rec_col2:
+        if st.button(
+            "✅ Next Episode",
+            use_container_width=True,
+            disabled=(ep_state == "idle"),
+            help="Save current episode and start next one",
+            key="rec_next_btn",
+        ):
+            # Pause teleop during episode transition
+            orchestrator.send_teleop_command(Command.pause)
+            orchestrator.pause_recording()
+            success, msg = orchestrator.next_episode(paused=True)
+            if success:
+                orchestrator.send_teleop_command(Command.reset)
+                st.session_state["countdown_active"] = True
+                st.session_state["countdown_remaining"] = countdown_val
+                st.session_state["pending_resume"] = True
+            else:
+                st.error(msg)
+                orchestrator.resume_recording()
+            st.rerun()
+
+    with rec_col3:
+        if st.button(
+            "🔄 Redo Episode",
+            use_container_width=True,
+            disabled=(ep_state == "idle"),
+            help="Discard current episode and redo it",
+            key="rec_redo_btn",
+        ):
+            success, msg = orchestrator.redo_episode()
+            if success:
+                st.toast(msg)
+            else:
+                st.error(msg)
+            st.rerun()
+
+    with rec_col4:
+        if st.button(
+            "⏹️ Stop Recording",
+            use_container_width=True,
+            disabled=(ep_state == "idle"),
+            help="Save current episode and finalize dataset",
+            key="rec_stop_btn",
+        ):
+            # Pause teleop when stopping recording
+            orchestrator.send_teleop_command(Command.pause)
+            with st.spinner("Finalizing dataset..."):
+                st.session_state["dataset_finalizing"] = True
+                success, msg = orchestrator.stop_recording()
+                st.session_state["dataset_finalizing"] = False
+
+            if success:
+                st.success(msg)
+                # Show push dialog if push to hub was enabled
+                if st.session_state.get("push_to_hub_enabled"):
+                    st.session_state["show_push_dialog"] = True
+                st.session_state["recording_finished"] = True
+            else:
+                st.error(msg)
+            st.rerun()
+
+    # Push to Hub Dialog (shown after recording stops)
+    if st.session_state.get("show_push_dialog"):
+        st.divider()
+        st.subheader("☁️ Push Dataset to Hugging Face Hub")
+
+        # Get the configured repo_id from session state
+        configured_repo_id = st.session_state.get("hf_repo_id", "")
+        current_dataset = st.session_state.get("current_dataset_dir", "")
+        dataset_name = Path(current_dataset).name if current_dataset else "Unknown"
+
+        if configured_repo_id:
+            st.info(f"**Dataset:** `{dataset_name}`\n\n**Target Repository:** `{configured_repo_id}`")
+
+            # Push button with progress
+            push_col1, push_col2 = st.columns([1, 1])
+            with push_col1:
+                if st.button(
+                    "🚀 Push to Hub",
+                    use_container_width=True,
+                    type="primary",
+                ):
+                    st.session_state["dataset_pushing"] = True
+                    st.session_state["push_error"] = None
+                    st.rerun()
+
+            with push_col2:
+                if st.button("❌ Skip", use_container_width=True):
+                    st.session_state["show_push_dialog"] = False
+                    st.rerun()
+
+            # Handle push in progress
+            if st.session_state.get("dataset_pushing"):
+                progress_placeholder = st.empty()
+                with progress_placeholder:
+                    with st.spinner(f"Pushing {dataset_name} to {configured_repo_id}..."):
+                        # The push operation - this may take a while
+                        push_success, push_msg = orchestrator.push_to_hub()
+                        st.session_state["dataset_pushing"] = False
+
+                        if push_success:
+                            st.success(f"🎉 Successfully pushed to Hub!\n\n{push_msg}")
+                            st.session_state["show_push_dialog"] = False
+                        else:
+                            st.session_state["push_error"] = push_msg
+
+                st.rerun()
+
+            # Show error if push failed
+            if st.session_state.get("push_error"):
+                st.error(f"❌ Push failed:\n\n```\n{st.session_state['push_error']}\n```")
+                if st.button("Retry"):
+                    st.session_state["push_error"] = None
+                    st.session_state["dataset_pushing"] = True
+                    st.rerun()
+        else:
+            st.warning("No Hub repository was configured. Dataset saved locally only.")
+            st.caption(f"Dataset location: `{current_dataset}`")
+            if st.button("Close"):
+                st.session_state["show_push_dialog"] = False
+                st.rerun()
 
 # Footer
 st.divider()

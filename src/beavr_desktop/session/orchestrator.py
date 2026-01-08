@@ -8,6 +8,7 @@ from beavr_configs.core.enums import Command, HandSide
 from beavr_configs.desktop.schemas import SessionConfig
 from beavr_configs.sim.protocol import DiscoveryCommand, SceneId, SimSettingsCommand
 from beavr_configs.sim.schemas import ComposedRobot, SimServerConfig
+from beavr_configs.teleop.protocol import TeleopCommand, TeleopPorts
 from beavr_configs.teleop.schemas import TeleopClientConfig
 from beavr_network.network.utils import wait_for_server_ready
 
@@ -309,6 +310,26 @@ class SessionOrchestrator:
                 self._state = SessionState.ERROR
                 self._error_message = f"Failed to start teleop: {msg}"
                 return False, self._error_message
+
+            # Step 4: Wait for teleop to be ready
+            is_teleop_ready = wait_for_server_ready(
+                host="127.0.0.1",
+                port=TeleopPorts.READY,
+                timeout_sec=self.SIM_STARTUP_TIMEOUT_SEC,
+                check_interval_sec=self.SIM_READY_CHECK_INTERVAL_SEC,
+                is_alive_callback=lambda: self._pm.is_running("teleop"),
+                command=TeleopCommand,
+            )
+            if not is_teleop_ready:
+                self._pm.stop_all()
+                self._state = SessionState.ERROR
+                self._error_message = "Teleop failed to become ready"
+                return False, self._error_message
+
+            # Step 5: If recording is enabled, pause teleop until user clicks Start Recording
+            if sim_config.enable_recording:
+                self.send_teleop_command(Command.pause)
+                logger.info("📼 Recording enabled - teleop paused until Start Recording")
 
             self._state = SessionState.RUNNING
             self._settings_client = SimSettingsClient(
