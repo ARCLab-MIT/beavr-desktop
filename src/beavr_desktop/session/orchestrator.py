@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 
 import zmq
-from beavr_configs.core.enums import HandSide
+from beavr_configs.core.enums import Command, HandSide
 from beavr_configs.desktop.schemas import SessionConfig
 from beavr_configs.sim.protocol import DiscoveryCommand, SceneId, SimSettingsCommand
 from beavr_configs.sim.schemas import ComposedRobot, SimServerConfig
@@ -83,8 +83,10 @@ class SimSettingsClient:
     def _get_socket(self) -> zmq.Socket:
         if self._socket is None:
             self._socket = self._context.socket(zmq.REQ)
-            self._socket.setsockopt(zmq.RCVTIMEO, 2000)  # 2s timeout
-            self._socket.setsockopt(zmq.SNDTIMEO, 2000)
+            self._socket.setsockopt(
+                zmq.RCVTIMEO, 300000
+            )  # 300s (5 min) timeout for long ops (push, finalize)
+            self._socket.setsockopt(zmq.SNDTIMEO, 300000)
             self._socket.connect(f"tcp://{self._host}:{self._port}")
         return self._socket
 
@@ -352,11 +354,11 @@ class SessionOrchestrator:
                 errors.append(f"sim: {sim_result[1]}")
             return False, f"Some components failed to stop: {'; '.join(errors)}"
 
-    def next_episode(self) -> tuple[bool, str]:
+    def next_episode(self, paused: bool = True) -> tuple[bool, str]:
         """Trigger next episode in simulation."""
         if not self._settings_client:
             return False, "Session not running"
-        res = self._settings_client.send_command(SimSettingsCommand.EPISODE_NEXT)
+        res = self._settings_client.send_command(SimSettingsCommand.EPISODE_NEXT, payload={"paused": paused})
         if "error" in res:
             return False, res["error"]
         return True, f"Started episode {res.get('episode_id')}"
@@ -397,6 +399,60 @@ class SessionOrchestrator:
             return False, res["error"]
         return True, "Recording resumed"
 
+    def stop_recording(self) -> tuple[bool, str]:
+        """Stop recording and finalize dataset.
+
+        This saves the current episode and properly closes the parquet writers,
+        ensuring the LeRobot dataset is valid and can be loaded later.
+        """
+        if not self._settings_client:
+            return False, "Session not running"
+        res = self._settings_client.send_command(SimSettingsCommand.STOP_RECORDING)
+        if "error" in res:
+            return False, res["error"]
+        finalized = res.get("finalized", False)
+        msg = "Recording stopped and dataset finalized" if finalized else "Recording stopped"
+        return True, msg
+
+    def push_to_hub(self) -> tuple[bool, str]:
+        """Push the current dataset to the Hugging Face Hub.
+
+        Returns:
+            Tuple of (success, message)
+        """
+        if not self._settings_client:
+            return False, "Session not running"
+
+        logger.info("☁️ Requesting push to Hub")
+        res = self._settings_client.send_command(SimSettingsCommand.PUSH_TO_HUB)
+
+        if "error" in res:
+            return False, res["error"]
+
+        return True, res.get("message", "Successfully started push to Hub")
+
+    def validate_hub_access(self, repo_id: str) -> tuple[bool, str]:
+        """Validate HF Hub access before recording starts.
+
+        Args:
+            repo_id: The Hugging Face repo ID (e.g., 'user/dataset-name')
+
+        Returns:
+            Tuple of (success, message)
+        """
+        if not self._settings_client:
+            return False, "Session not running"
+
+        res = self._settings_client.send_command(
+            SimSettingsCommand.VALIDATE_HUB_ACCESS,
+            payload={"repo_id": repo_id},
+        )
+
+        if "error" in res:
+            return False, res["error"]
+
+        return res.get("success", False), res.get("message", "Unknown result")
+
     def get_episode_status(self) -> dict:
         """Get current episode status from simulation."""
         if not self._settings_client:
@@ -406,3 +462,69 @@ class SessionOrchestrator:
     def get_session_info(self) -> SessionInfo | None:
         """Get information about the current session."""
         return self._current_info
+
+    def send_teleop_command(self, command: Command) -> tuple[bool, str]:
+        """Send a high-level command to the teleop system.
+
+        This currently sends the command to the default detector-to-operator port (8300)
+        which the Operator components subscribe to for InputFrame messages.
+        """
+        if self._state != SessionState.RUNNING:
+            return False, "Session not running"
+
+        import numpy as np
+        import zmq
+        from beavr_network.schemas.fbs.teleop.IsRelative import IsRelative
+        from beavr_network.schemas.message_builder import InputFrameBuilder
+
+        context = zmq.Context.instance()
+        socket = context.socket(zmq.PUB)
+        # Using a small linger to avoid hanging on close
+        socket.setsockopt(zmq.LINGER, 100)
+
+        # Default detector port from beavr_configs.teleop.defaults.PORT_RANGES
+        det_port = 8300
+        try:
+            socket.connect(f"tcp://127.0.0.1:{det_port}")
+
+            # Build a minimal InputFrame with just the command
+            builder = InputFrameBuilder()
+
+            # Determine which sides to send to based on session config
+            if self._current_config:
+                sides = []
+                if self._current_config.laterality in (HandSide.right, HandSide.bimanual):
+                    sides.append(HandSide.right)
+                if self._current_config.laterality in (HandSide.left, HandSide.bimanual):
+                    sides.append(HandSide.left)
+            else:
+                # Fallback to both if config not available
+                sides = [HandSide.right, HandSide.left]
+
+            for side in sides:
+                # Topic naming convention: {definitions.INPUT_FRAME}_{side.name}
+                topic = f"input_frame_{side.name}"
+
+                # Build a command-only InputFrame.
+                # Operators (e.g. ArmOperator) consume high-level commands via the
+                # InputFrame stream to ensure synchronization with the control loop.
+                # These zeros satisfy the FlatBuffer schema requirement for vectors.
+                input_frame = builder.build_input_frame(
+                    hand_side=side,
+                    command=command,
+                    coordinate_frame=np.zeros((12,)),
+                    keypoints=np.zeros((21, 3)),
+                    is_relative=IsRelative.absolute,
+                )
+
+                socket.send_string(topic, zmq.SNDMORE)
+                socket.send(input_frame)
+
+            logger.info(f"📤 Sent {command.name} command to {', '.join(s.name for s in sides)} teleop")
+            return True, f"Sent {command.name} to teleop"
+
+        except Exception as e:
+            logger.error(f"Failed to send teleop command: {e}")
+            return False, str(e)
+        finally:
+            socket.close()
