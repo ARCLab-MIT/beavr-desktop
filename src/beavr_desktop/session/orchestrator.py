@@ -480,9 +480,66 @@ class SessionOrchestrator:
             return {"error": "Session not running"}
         return self._settings_client.send_command(SimSettingsCommand.GET_EPISODE_STATUS)
 
+    def get_task_status(self) -> dict:
+        """Get the latest task completion/reward status from simulation."""
+        if not self._settings_client:
+            return {"error": "Session not running"}
+        return self._settings_client.send_command(SimSettingsCommand.GET_TASK_STATUS)
+
     def get_session_info(self) -> SessionInfo | None:
         """Get information about the current session."""
         return self._current_info
+
+    def start_playback(self, dataset_path: str, episode_index: int = 0) -> tuple[bool, str]:
+        """Start playback of an episode from a dataset.
+
+        Args:
+            dataset_path: Path to the LeRobot dataset directory
+            episode_index: Index of the episode to play
+
+        Returns:
+            Tuple of (success, message)
+        """
+        if not self._settings_client:
+            return False, "Session not running"
+
+        res = self._settings_client.send_command(
+            SimSettingsCommand.PLAYBACK_EPISODE,
+            payload={"dataset_path": dataset_path, "episode_index": episode_index},
+        )
+        if "error" in res:
+            return False, res["error"]
+
+        duration = res.get("duration_sec", 0)
+        frames = res.get("total_frames", 0)
+        fps = res.get("fps", 30)
+        return True, f"Playing episode {episode_index}: {frames} frames @ {fps}fps ({duration:.1f}s)"
+
+    def stop_playback(self) -> tuple[bool, str]:
+        """Stop the current playback.
+
+        Returns:
+            Tuple of (success, message)
+        """
+        if not self._settings_client:
+            return False, "Session not running"
+
+        res = self._settings_client.send_command(SimSettingsCommand.STOP_PLAYBACK)
+        if "error" in res:
+            return False, res["error"]
+
+        return True, "Playback stopped"
+
+    def get_playback_status(self) -> dict:
+        """Get the current playback status.
+
+        Returns:
+            Dict with playback status info
+        """
+        if not self._settings_client:
+            return {"error": "Session not running", "is_playing": False}
+
+        return self._settings_client.send_command(SimSettingsCommand.GET_PLAYBACK_STATUS)
 
     def send_teleop_command(self, command: Command) -> tuple[bool, str]:
         """Send a high-level command to the teleop system.

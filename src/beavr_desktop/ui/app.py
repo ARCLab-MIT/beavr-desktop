@@ -12,13 +12,14 @@ from pathlib import Path
 import streamlit as st
 from beavr_configs.core.enums import Command, HandSide
 from beavr_configs.network import DEFAULT_PROFILE
-from beavr_configs.sim.schemas import SimServerConfig
+from beavr_configs.sim.schemas import RuleInfoKey, SimServerConfig
 from beavr_configs.teleop import check_vr_connection
 from beavr_configs.teleop.protocol import DEFAULT_HOST_ADDRESS
 from beavr_configs.teleop.schemas import TeleopClientConfig
 from beavr_sim.scenes import (
     get_composed_robot_by_name,
     list_composed_robots,
+    list_scenes,
 )
 
 from beavr_desktop.session.manager import ProcessManager
@@ -145,6 +146,23 @@ with st.sidebar:
                 st.text(f"Arm: {selected_robot.arm}")
             st.text(f"Hand: {selected_robot.hand}")
             st.text(f"Scene: {selected_robot.scene.value}")
+
+    # Task selection (override robot default scene)
+    from beavr_configs.sim.protocol import SceneId
+
+    available_scenes = list_scenes()
+    default_scene_idx = 0
+    if selected_robot and selected_robot.scene.value in available_scenes:
+        default_scene_idx = available_scenes.index(selected_robot.scene.value)
+
+    selected_scene_str = st.selectbox(
+        "🎯 Active Task",
+        available_scenes,
+        index=default_scene_idx,
+        format_func=lambda x: x.replace("_", " ").title(),
+        help="Select the environment and task rules to load",
+    )
+    selected_scene = SceneId(selected_scene_str)
 
     # Laterality selection
     # Use config map keys for display (right, left, bimanual)
@@ -297,6 +315,64 @@ with st.sidebar:
         st.session_state["hub_validated"] = False
         st.session_state["hub_validation_message"] = ""
 
+    # Episode Playback Configuration
+    st.divider()
+    st.subheader("▶️ Episode Playback")
+
+    # Dataset browser - look for datasets in ./datasets/
+    from pathlib import Path
+
+    datasets_dir = Path("./datasets")
+    available_datasets = []
+    if datasets_dir.exists():
+        available_datasets = sorted(
+            [d.name for d in datasets_dir.iterdir() if d.is_dir() and (d / "meta" / "info.json").exists()],
+            reverse=True,  # Most recent first
+        )
+
+    if available_datasets:
+        playback_dataset = st.selectbox(
+            "Dataset",
+            available_datasets,
+            index=0,
+            help="Select a recorded dataset to play back",
+            disabled=status.state != SessionState.RUNNING,
+        )
+
+        # Load episode count from dataset metadata
+        playback_dataset_path = str(datasets_dir / playback_dataset) if playback_dataset else ""
+        total_episodes = 0
+        dataset_fps = 30
+        if playback_dataset_path:
+            try:
+                import json
+
+                meta_path = Path(playback_dataset_path) / "meta" / "info.json"
+                if meta_path.exists():
+                    with open(meta_path) as f:
+                        meta = json.load(f)
+                    total_episodes = meta.get("total_episodes", 0)
+                    dataset_fps = meta.get("fps", 30)
+            except Exception:
+                pass
+
+        if total_episodes > 0:
+            playback_episode = st.number_input(
+                "Episode",
+                min_value=0,
+                max_value=total_episodes - 1,
+                value=0,
+                help=f"Dataset has {total_episodes} episodes @ {dataset_fps} fps",
+                disabled=status.state != SessionState.RUNNING,
+            )
+            st.session_state["playback_dataset_path"] = playback_dataset_path
+            st.session_state["playback_episode"] = playback_episode
+        else:
+            st.caption("No episodes found in selected dataset")
+    else:
+        st.caption("No datasets found in ./datasets/")
+        st.caption("Record some episodes first!")
+
 
 # Main content area
 col1, col2 = st.columns([2, 1])
@@ -373,8 +449,13 @@ with col1:
                         repo_id=hf_repo_id if enable_recording and push_to_hub_enabled else None,
                     )
 
+                    # Create a new ComposedRobot with the selected scene (it's a frozen dataclass)
+                    from dataclasses import replace
+
+                    robot_to_start = replace(selected_robot, scene=selected_scene)
+
                     success, msg = orchestrator.start_session(
-                        composed_robot=selected_robot,
+                        composed_robot=robot_to_start,
                         laterality=selected_laterality,
                         sim_config=sim_config,
                         teleop_config=teleop_config,
@@ -425,9 +506,48 @@ with col1:
     if status.error:
         st.error(f"**Error:** {status.error}")
 
-    # Session info when running (only in control panel, not recording view)
-    if status.state == SessionState.RUNNING and status.info:
+    # Fetch task status once if running
+    task_status = {}
+    if status.state == SessionState.RUNNING:
+        task_status = orchestrator.get_task_status()
+
+    # Session info when running
+    if status.state == SessionState.RUNNING:
         st.divider()
+
+        # Task Monitoring Card
+        if "error" not in task_status:
+            st.subheader("🎯 Task Monitoring")
+            t_col1, t_col2, t_col3 = st.columns(3)
+
+            reward = task_status.get("reward", 0.0)
+            terminated = task_status.get("terminated", False)
+            info = task_status.get("info", {})
+
+            with t_col1:
+                st.metric("Reward", f"{reward:.2f}")
+
+            with t_col2:
+                # Show success/fail badge
+                if terminated:
+                    if info.get(RuleInfoKey.SUCCESS):
+                        st.success("✅ SUCCESS")
+                    else:
+                        st.error("❌ FAILED")
+                else:
+                    st.info("🏃 RUNNING")
+
+            with t_col3:
+                # Show distance if available
+                dist = info.get(RuleInfoKey.DISTANCE)
+                if dist is not None:
+                    st.metric("Distance to Goal", f"{dist:.3f}m")
+
+            # Progress bar for distance (capped at 1m for visualization)
+            if dist is not None:
+                progress = max(0.0, min(1.0, 1.0 - dist))
+                st.progress(progress, text=f"Proximity: {progress * 100:.1f}%")
+
         st.subheader("📊 Session Info")
 
         info = status.info
@@ -447,6 +567,58 @@ with col1:
         st.subheader("📺 Simulation Camera")
         stream_url = "http://localhost:8080"
         st.components.v1.iframe(stream_url, height=500, scrolling=True)
+
+        # Episode Playback Controls (only when session is running and not recording)
+        st.divider()
+        st.subheader("▶️ Episode Playback")
+
+        # Get playback status
+        playback_status = orchestrator.get_playback_status()
+        is_playing = playback_status.get("is_playing", False)
+
+        if is_playing:
+            # Show playback progress
+            current_frame = playback_status.get("current_frame", 0)
+            total_frames = playback_status.get("total_frames", 1)
+            progress = playback_status.get("progress", 0)
+            episode_idx = playback_status.get("episode_index", 0)
+
+            st.info(f"🎬 Playing episode {episode_idx}: frame {current_frame}/{total_frames}")
+            st.progress(progress, text=f"Progress: {progress * 100:.1f}%")
+
+            if st.button("⏹️ Stop Playback", use_container_width=True):
+                success, msg = orchestrator.stop_playback()
+                if success:
+                    st.toast("Playback stopped")
+                else:
+                    st.error(msg)
+                st.rerun()
+        else:
+            # Show playback start controls
+            playback_dataset_path = st.session_state.get("playback_dataset_path", "")
+            playback_episode = st.session_state.get("playback_episode", 0)
+
+            if playback_dataset_path:
+                st.caption(f"Dataset: `{playback_dataset_path}`")
+                st.caption(f"Episode: {playback_episode}")
+
+                if st.button("▶️ Start Playback", use_container_width=True, type="primary"):
+                    with st.spinner("Loading episode..."):
+                        success, msg = orchestrator.start_playback(playback_dataset_path, playback_episode)
+                    if success:
+                        st.toast(msg)
+                    else:
+                        st.error(msg)
+                    st.rerun()
+            else:
+                st.caption("Select a dataset and episode in the sidebar to enable playback")
+
+        # Auto-refresh while playing
+        if is_playing:
+            import time
+
+            time.sleep(0.5)
+            st.rerun()
 
 with col2:
     st.header("📡 Component Status")
@@ -492,11 +664,42 @@ if status.state == SessionState.RUNNING and st.session_state.get("recording_sess
     st.divider()
     st.header("📺 Recording View")
 
+    # Re-fetch task status for Recording View (fresh data)
+    task_status = orchestrator.get_task_status()
+
     # Get current episode status
     episode_status = orchestrator.get_episode_status()
     ep_state = episode_status.get("state", "unknown") if "error" not in episode_status else "idle"
     ep_id = episode_status.get("episode_id", 0) if "error" not in episode_status else 0
     frame_count = episode_status.get("frame_count", 0) if "error" not in episode_status else 0
+
+    # Task Monitoring in Recording View (inline, always fresh)
+    if "error" not in task_status:
+        t_col1, t_col2, t_col3, t_col4 = st.columns(4)
+        reward = task_status.get("reward", 0.0)
+        terminated = task_status.get("terminated", False)
+        info = task_status.get("info", {})
+
+        with t_col1:
+            st.metric("Reward", f"{reward:.2f}")
+
+        with t_col2:
+            if terminated:
+                if info.get(RuleInfoKey.SUCCESS):
+                    st.success("✅ SUCCESS")
+                else:
+                    st.error("❌ FAILED")
+            else:
+                st.info("🏃 RUNNING")
+
+        with t_col3:
+            dist = info.get(RuleInfoKey.DISTANCE)
+            if dist is not None:
+                st.metric("Distance to Goal", f"{dist:.3f}m")
+
+        with t_col4:
+            recorded_count = max(0, ep_id - 1)
+            st.metric("Recorded", str(recorded_count))
 
     # Recording status badge
     if ep_state == "recording":
@@ -516,8 +719,29 @@ if status.state == SessionState.RUNNING and st.session_state.get("recording_sess
         )
 
     # Episode info
+    recorded_count = max(0, ep_id - 1)
     if ep_state != "idle":
-        st.caption(f"Episode {ep_id} • {frame_count} frames")
+        st.caption(f"Episode {ep_id} • {frame_count} frames • {recorded_count} recorded so far")
+
+    # Auto-transition on success (if recording)
+    if "error" not in task_status:
+        terminated = task_status.get("terminated", False)
+        info = task_status.get("info", {})
+        if terminated and info.get(RuleInfoKey.SUCCESS) and ep_state == "recording":
+            # Flash toast for immediate feedback
+            st.toast("✅ Task Success! Transitioning to next episode...")
+
+            # Trigger same logic as 'Next Episode' button
+            countdown_val = st.session_state.get("countdown_break", 3)
+            orchestrator.send_teleop_command(Command.pause)
+            orchestrator.pause_recording()
+            success, msg = orchestrator.next_episode(paused=True)
+            if success:
+                orchestrator.send_teleop_command(Command.reset)
+                st.session_state["countdown_active"] = True
+                st.session_state["countdown_remaining"] = countdown_val
+                st.session_state["pending_resume"] = True
+                st.rerun()
 
     # Full-screen video stream with margins
     stream_url = "http://localhost:8080"
@@ -725,6 +949,17 @@ if status.state == SessionState.RUNNING and st.session_state.get("recording_sess
             if st.button("Close"):
                 st.session_state["show_push_dialog"] = False
                 st.rerun()
+
+    # Auto-refresh every 2 seconds when actively recording (not in countdown or pushing)
+    if (
+        ep_state == "recording"
+        and not st.session_state.get("countdown_active", False)
+        and not st.session_state.get("show_push_dialog", False)
+    ):
+        import time
+
+        time.sleep(2)
+        st.rerun()
 
 # Footer
 st.divider()
