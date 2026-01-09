@@ -327,7 +327,7 @@ with col1:
 
     # Perform VR Check
     if selected_input == "VR Headset" and not start_disabled:
-        vr_connected = check_vr_connection()
+        vr_connected = check_vr_connection(host=teleop_host)
 
         if vr_connected:
             st.markdown(":green[**VR Connected**]")
