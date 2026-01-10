@@ -7,7 +7,7 @@ import zmq
 from beavr_configs.core.enums import Command, HandSide
 from beavr_configs.desktop.schemas import SessionConfig
 from beavr_configs.sim.protocol import DiscoveryCommand, SceneId, SimSettingsCommand
-from beavr_configs.sim.schemas import ComposedRobot, SimServerConfig
+from beavr_configs.sim.schemas import ComposedRobot, SimResponse, SimServerConfig
 from beavr_configs.teleop.protocol import TeleopCommand, TeleopPorts
 from beavr_configs.teleop.schemas import TeleopClientConfig
 from beavr_network.network.utils import wait_for_server_ready
@@ -91,7 +91,7 @@ class SimSettingsClient:
             self._socket.connect(f"tcp://{self._host}:{self._port}")
         return self._socket
 
-    def send_command(self, cmd: SimSettingsCommand, payload: dict | None = None) -> dict:
+    def send_command(self, cmd: SimSettingsCommand, payload: dict | None = None) -> SimResponse:
         """Send a command to the sim server."""
         try:
             socket = self._get_socket()
@@ -100,11 +100,12 @@ class SimSettingsClient:
                 msg += f" {json.dumps(payload)}"
             socket.send_string(msg)
             response = socket.recv_string()
-            return json.loads(response)
+            return SimResponse.from_dict(json.loads(response))
         except Exception as e:
             logger.error(f"Error sending command {cmd}: {e}")
             self._socket = None  # Force reconnect on next try
-            return {"error": str(e)}
+            return SimResponse(success=False, error=str(e))
+
 
     def close(self):
         if self._socket:
@@ -380,35 +381,35 @@ class SessionOrchestrator:
         if not self._settings_client:
             return False, "Session not running"
         res = self._settings_client.send_command(SimSettingsCommand.EPISODE_NEXT, payload={"paused": paused})
-        if "error" in res:
-            return False, res["error"]
-        return True, f"Started episode {res.get('episode_id')}"
+        if res.error:
+            return False, res.error
+        return True, f"Started episode {res.data.get('episode_id')}"
 
     def redo_episode(self) -> tuple[bool, str]:
         """Trigger redo episode in simulation."""
         if not self._settings_client:
             return False, "Session not running"
         res = self._settings_client.send_command(SimSettingsCommand.EPISODE_REDO)
-        if "error" in res:
-            return False, res["error"]
-        return True, f"Redoing episode {res.get('episode_id')}"
+        if res.error:
+            return False, res.error
+        return True, f"Redoing episode {res.data.get('episode_id')}"
 
     def start_recording(self) -> tuple[bool, str]:
         """Start recording session in simulation."""
         if not self._settings_client:
             return False, "Session not running"
         res = self._settings_client.send_command(SimSettingsCommand.START_RECORDING)
-        if "error" in res:
-            return False, res["error"]
-        return True, f"Recording started (episode {res.get('episode_id')})"
+        if res.error:
+            return False, res.error
+        return True, f"Recording started (episode {res.data.get('episode_id')})"
 
     def pause_recording(self) -> tuple[bool, str]:
         """Pause recording in simulation."""
         if not self._settings_client:
             return False, "Session not running"
         res = self._settings_client.send_command(SimSettingsCommand.EPISODE_PAUSE)
-        if "error" in res:
-            return False, res["error"]
+        if res.error:
+            return False, res.error
         return True, "Recording paused"
 
     def resume_recording(self) -> tuple[bool, str]:
@@ -416,8 +417,8 @@ class SessionOrchestrator:
         if not self._settings_client:
             return False, "Session not running"
         res = self._settings_client.send_command(SimSettingsCommand.EPISODE_RESUME)
-        if "error" in res:
-            return False, res["error"]
+        if res.error:
+            return False, res.error
         return True, "Recording resumed"
 
     def stop_recording(self) -> tuple[bool, str]:
@@ -429,9 +430,9 @@ class SessionOrchestrator:
         if not self._settings_client:
             return False, "Session not running"
         res = self._settings_client.send_command(SimSettingsCommand.STOP_RECORDING)
-        if "error" in res:
-            return False, res["error"]
-        finalized = res.get("finalized", False)
+        if res.error:
+            return False, res.error
+        finalized = res.data.get("finalized", False)
         msg = "Recording stopped and dataset finalized" if finalized else "Recording stopped"
         return True, msg
 
@@ -447,10 +448,10 @@ class SessionOrchestrator:
         logger.info("☁️ Requesting push to Hub")
         res = self._settings_client.send_command(SimSettingsCommand.PUSH_TO_HUB)
 
-        if "error" in res:
-            return False, res["error"]
+        if res.error:
+            return False, res.error
 
-        return True, res.get("message", "Successfully started push to Hub")
+        return True, res.message or "Successfully started push to Hub"
 
     def validate_hub_access(self, repo_id: str) -> tuple[bool, str]:
         """Validate HF Hub access before recording starts.
@@ -469,22 +470,29 @@ class SessionOrchestrator:
             payload={"repo_id": repo_id},
         )
 
-        if "error" in res:
-            return False, res["error"]
+        if res.error:
+            return False, res.error
 
-        return res.get("success", False), res.get("message", "Unknown result")
+        return res.success, res.message or "Unknown result"
 
     def get_episode_status(self) -> dict:
         """Get current episode status from simulation."""
         if not self._settings_client:
             return {"error": "Session not running"}
-        return self._settings_client.send_command(SimSettingsCommand.GET_EPISODE_STATUS)
+        res = self._settings_client.send_command(SimSettingsCommand.GET_EPISODE_STATUS)
+        if res.error:
+            return {"error": res.error}
+        return res.data
 
     def get_task_status(self) -> dict:
         """Get the latest task completion/reward status from simulation."""
         if not self._settings_client:
             return {"error": "Session not running"}
-        return self._settings_client.send_command(SimSettingsCommand.GET_TASK_STATUS)
+        res = self._settings_client.send_command(SimSettingsCommand.GET_TASK_STATUS)
+        if res.error:
+            return {"error": res.error}
+        return res.data
+
 
     def get_session_info(self) -> SessionInfo | None:
         """Get information about the current session."""
@@ -507,12 +515,12 @@ class SessionOrchestrator:
             SimSettingsCommand.PLAYBACK_EPISODE,
             payload={"dataset_path": dataset_path, "episode_index": episode_index},
         )
-        if "error" in res:
-            return False, res["error"]
+        if res.error:
+            return False, res.error
 
-        duration = res.get("duration_sec", 0)
-        frames = res.get("total_frames", 0)
-        fps = res.get("fps", 30)
+        duration = res.data.get("duration_sec", 0)
+        frames = res.data.get("total_frames", 0)
+        fps = res.data.get("fps", 30)
         return True, f"Playing episode {episode_index}: {frames} frames @ {fps}fps ({duration:.1f}s)"
 
     def stop_playback(self) -> tuple[bool, str]:
@@ -525,8 +533,8 @@ class SessionOrchestrator:
             return False, "Session not running"
 
         res = self._settings_client.send_command(SimSettingsCommand.STOP_PLAYBACK)
-        if "error" in res:
-            return False, res["error"]
+        if res.error:
+            return False, res.error
 
         return True, "Playback stopped"
 
@@ -539,7 +547,11 @@ class SessionOrchestrator:
         if not self._settings_client:
             return {"error": "Session not running", "is_playing": False}
 
-        return self._settings_client.send_command(SimSettingsCommand.GET_PLAYBACK_STATUS)
+        res = self._settings_client.send_command(SimSettingsCommand.GET_PLAYBACK_STATUS)
+        if res.error:
+            return {"error": res.error, "is_playing": False}
+        return res.data
+
 
     def send_teleop_command(self, command: Command) -> tuple[bool, str]:
         """Send a high-level command to the teleop system.
@@ -587,11 +599,14 @@ class SessionOrchestrator:
                 # Operators (e.g. ArmOperator) consume high-level commands via the
                 # InputFrame stream to ensure synchronization with the control loop.
                 # These zeros satisfy the FlatBuffer schema requirement for vectors.
+                # Schema expects flattened 1D arrays:
+                # - coordinate_frame: 12 elements (3x4 transformation)
+                # - keypoints: 78 elements (26 keypoints * 3 coordinates)
                 input_frame = builder.build_input_frame(
                     hand_side=side,
                     command=command,
-                    coordinate_frame=np.zeros((12,)),
-                    keypoints=np.zeros((21, 3)),
+                    coordinate_frame=np.zeros((12,), dtype=np.float32),
+                    keypoints=np.zeros((78,), dtype=np.float32),
                     is_relative=IsRelative.absolute,
                 )
 

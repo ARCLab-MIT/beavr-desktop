@@ -6,12 +6,13 @@ Provides a GUI for:
 - Monitoring session status
 """
 
+import logging
 from datetime import datetime
 from pathlib import Path
 
 import streamlit as st
+from beavr_configs.cameras.defaults import DEFAULT_PROFILE
 from beavr_configs.core.enums import Command, HandSide
-from beavr_configs.network import DEFAULT_PROFILE
 from beavr_configs.sim.schemas import RuleInfoKey, SimServerConfig
 from beavr_configs.teleop import check_vr_connection
 from beavr_configs.teleop.protocol import DEFAULT_HOST_ADDRESS
@@ -24,6 +25,10 @@ from beavr_sim.scenes import (
 
 from beavr_desktop.session.manager import ProcessManager
 from beavr_desktop.session.orchestrator import SessionOrchestrator, SessionState
+
+logger = logging.getLogger(__name__)
+# Suppress noisy PIL logs
+logging.getLogger("PIL").setLevel(logging.WARNING)
 
 # Page config
 st.set_page_config(
@@ -530,7 +535,7 @@ with col1:
             with t_col2:
                 # Show success/fail badge
                 if terminated:
-                    if info.get(RuleInfoKey.SUCCESS):
+                    if info.get(RuleInfoKey.IS_SUCCESS):
                         st.success("✅ SUCCESS")
                     else:
                         st.error("❌ FAILED")
@@ -685,7 +690,7 @@ if status.state == SessionState.RUNNING and st.session_state.get("recording_sess
 
         with t_col2:
             if terminated:
-                if info.get(RuleInfoKey.SUCCESS):
+                if info.get(RuleInfoKey.IS_SUCCESS):
                     st.success("✅ SUCCESS")
                 else:
                     st.error("❌ FAILED")
@@ -727,9 +732,12 @@ if status.state == SessionState.RUNNING and st.session_state.get("recording_sess
     if "error" not in task_status:
         terminated = task_status.get("terminated", False)
         info = task_status.get("info", {})
-        if terminated and info.get(RuleInfoKey.SUCCESS) and ep_state == "recording":
+        is_success = info.get(RuleInfoKey.IS_SUCCESS, False)
+
+        if terminated and is_success and ep_state == "recording":
             # Flash toast for immediate feedback
             st.toast("✅ Task Success! Transitioning to next episode...")
+            logger.info("🏁 Auto-transition triggered")
 
             # Trigger same logic as 'Next Episode' button
             countdown_val = st.session_state.get("countdown_break", 3)
@@ -741,7 +749,9 @@ if status.state == SessionState.RUNNING and st.session_state.get("recording_sess
                 st.session_state["countdown_active"] = True
                 st.session_state["countdown_remaining"] = countdown_val
                 st.session_state["pending_resume"] = True
-                st.rerun()
+            else:
+                st.error(f"❌ Failed to transition to next episode: {msg}")
+            st.rerun()
 
     # Full-screen video stream with margins
     stream_url = "http://localhost:8080"
@@ -756,7 +766,8 @@ if status.state == SessionState.RUNNING and st.session_state.get("recording_sess
     st.divider()
 
     # Countdown display (if active)
-    if st.session_state.get("countdown_active", False):
+    countdown_active = st.session_state.get("countdown_active", False)
+    if countdown_active:
         remaining = st.session_state.get("countdown_remaining", 0)
         if remaining > 0:
             st.markdown(
@@ -782,10 +793,19 @@ if status.state == SessionState.RUNNING and st.session_state.get("recording_sess
                     st.error(msg)
             elif st.session_state.get("pending_resume", False):
                 st.session_state["pending_resume"] = False
+                # Fetch latest episode status to get current ID
+                episode_status = orchestrator.get_episode_status()
+                current_ep_id = episode_status.get("episode_id", 0) if "error" not in episode_status else 0
+
                 # Resume teleop movement first
                 orchestrator.send_teleop_command(Command.resume)
-                orchestrator.resume_recording()
-                st.toast(f"Episode {ep_id} started!")
+
+                # Resume recording
+                success, msg = orchestrator.resume_recording()
+                if success:
+                    st.toast(f"Episode {current_ep_id} started!")
+                else:
+                    st.error(f"Failed to resume: {msg}")
             st.rerun()
 
     # Episode control buttons
