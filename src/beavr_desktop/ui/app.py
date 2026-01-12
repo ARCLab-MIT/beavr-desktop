@@ -13,15 +13,12 @@ from pathlib import Path
 import streamlit as st
 from beavr_configs.cameras.defaults import DEFAULT_PROFILE
 from beavr_configs.core.enums import Command, HandSide
+from beavr_configs.robots import get_available_robots
 from beavr_configs.sim.schemas import RuleInfoKey, SimServerConfig
 from beavr_configs.teleop import check_vr_connection
-from beavr_configs.teleop.protocol import DEFAULT_HOST_ADDRESS
+from beavr_configs.teleop.protocol import DEFAULT_TELEOP_HOST
 from beavr_configs.teleop.schemas import TeleopClientConfig
-from beavr_sim.scenes import (
-    get_composed_robot_by_name,
-    list_composed_robots,
-    list_scenes,
-)
+from beavr_sim.scenes import list_scenes
 
 from beavr_desktop.session.manager import ProcessManager
 from beavr_desktop.session.orchestrator import SessionOrchestrator, SessionState
@@ -130,40 +127,46 @@ st.caption("Simulation & Teleoperation Control")
 with st.sidebar:
     st.header("⚙️ Configuration")
 
-    # Robot selection - from registry
-    composed_robots = list_composed_robots()
-    robot_names = [r.name for r in composed_robots]
+    # Robot selection - separate arm and hand/gripper dropdowns
+    all_robots = get_available_robots()
+    available_arms = [r for r in all_robots if r.startswith("arm_")]
+    available_hands = [r for r in all_robots if r.startswith("hand_") or r.startswith("gripper_")]
 
-    selected_robot_name = st.selectbox(
-        "🤖 Robot Configuration",
-        robot_names,
-        help="Select the robot arm + hand/gripper combination to use",
+    selected_arm = st.selectbox(
+        "🦾 Arm",
+        available_arms,
+        index=0 if available_arms else None,
+        help="Select the robot arm to use",
     )
 
-    selected_robot = get_composed_robot_by_name(selected_robot_name)
+    # Add "None" option for hand/gripper (arm-only setups)
+    hand_options = ["None"] + available_hands
+    selected_hand_raw = st.selectbox(
+        "🤚 Hand / Gripper",
+        hand_options,
+        index=0,
+        help="Select the end effector (hand or gripper), or None for arm-only",
+    )
+    selected_hand = None if selected_hand_raw == "None" else selected_hand_raw
 
-    if selected_robot:
-        st.caption(selected_robot.description)
+    # Build robot_names list for session
+    robot_names_for_session = [selected_arm] if selected_arm else []
+    if selected_hand:
+        robot_names_for_session.append(selected_hand)
 
-        # Show robot details in expander
-        with st.expander("Robot Details", expanded=False):
-            if selected_robot.arm:
-                st.text(f"Arm: {selected_robot.arm}")
-            st.text(f"Hand: {selected_robot.hand}")
-            st.text(f"Scene: {selected_robot.scene.value}")
+    # Show selected configuration
+    with st.expander("Robot Details", expanded=False):
+        st.text(f"Arm: {selected_arm or 'None'}")
+        st.text(f"Hand/Gripper: {selected_hand or 'None'}")
 
-    # Task selection (override robot default scene)
+    # Task selection
     from beavr_configs.sim.protocol import SceneId
 
     available_scenes = list_scenes()
-    default_scene_idx = 0
-    if selected_robot and selected_robot.scene.value in available_scenes:
-        default_scene_idx = available_scenes.index(selected_robot.scene.value)
-
     selected_scene_str = st.selectbox(
         "🎯 Active Task",
         available_scenes,
-        index=default_scene_idx,
+        index=0,
         format_func=lambda x: x.replace("_", " ").title(),
         help="Select the environment and task rules to load",
     )
@@ -200,7 +203,7 @@ with st.sidebar:
     # Host Address Configuration
     teleop_host = st.text_input(
         "Teleop Host",
-        value=DEFAULT_HOST_ADDRESS,
+        value=DEFAULT_TELEOP_HOST,
         help="IP address of this machine (for VR connection)",
     )
 
@@ -241,7 +244,24 @@ with st.sidebar:
     st.divider()
 
     st.subheader("📼 Recording Configuration")
+
+    # Scan for existing datasets early (used for resume and playback)
+    from pathlib import Path
+
+    datasets_dir = Path("./datasets")
+    available_datasets = []
+    if datasets_dir.exists():
+        available_datasets = sorted(
+            [d.name for d in datasets_dir.iterdir() if d.is_dir() and (d / "meta" / "info.json").exists()],
+            reverse=True,  # Most recent first
+        )
+
     enable_recording = st.toggle("Enable Recording", value=False)
+    auto_next_episode = st.toggle(
+        "Auto Next Episode",
+        value=True,
+        help="Automatically start the next episode after success or timeout",
+    )
     countdown_break = st.slider(
         "Countdown Break (s)",
         min_value=0,
@@ -249,25 +269,59 @@ with st.sidebar:
         value=3,
         help="Seconds to wait before recording starts",
     )
+    max_episodes = st.number_input(
+        "Max Episodes",
+        min_value=0,
+        value=0,
+        help="Stop recording automatically after this many successful episodes (0 = no limit)",
+    )
     # Store in session state for Recording View access
     st.session_state["countdown_break"] = countdown_break
 
-    # Get the current date and time
-    now = datetime.now()
-
-    # Format the datetime object as a string
-    formatted_datetime = now.strftime("%Y-%m-%d-%H_%M_%S")
-
-    dataset_dir = st.text_input(
-        "Dataset Directory",
-        value=f"./datasets/teleop_data_{formatted_datetime}",
+    # Resume from existing dataset option
+    resume_recording = st.toggle(
+        "Resume from Existing Dataset",
+        value=False,
         disabled=not enable_recording,
-        help="Directory where LeRobot dataset will be stored",
+        help="Continue adding episodes to an existing dataset instead of creating a new one",
     )
+
+    resume_dataset_path = None
+    if resume_recording and enable_recording:
+        # Use existing dataset selector
+        if available_datasets:
+            resume_dataset = st.selectbox(
+                "Dataset to Resume",
+                available_datasets,
+                index=0,
+                help="Select dataset to continue recording to",
+            )
+            resume_dataset_path = str(datasets_dir / resume_dataset)
+            st.caption(f"📂 Will resume recording to: `{resume_dataset_path}`")
+        else:
+            st.warning("No existing datasets found in ./datasets/")
+            resume_recording = False
+
+    # New dataset configuration (only show if not resuming)
+    if not resume_recording:
+        # Get the current date and time
+        now = datetime.now()
+
+        # Format the datetime object as a string
+        formatted_datetime = now.strftime("%Y-%m-%d-%H_%M_%S")
+
+        dataset_dir = st.text_input(
+            "Dataset Directory",
+            value=f"./datasets/teleop_data_{formatted_datetime}",
+            disabled=not enable_recording,
+            help="Directory where LeRobot dataset will be stored",
+        )
+    else:
+        dataset_dir = None
 
     # Store the current dataset dir for post-recording push
     if enable_recording:
-        st.session_state["current_dataset_dir"] = dataset_dir
+        st.session_state["current_dataset_dir"] = resume_dataset_path if resume_recording else dataset_dir
 
     # Hugging Face Hub configuration
     st.divider()
@@ -324,16 +378,7 @@ with st.sidebar:
     st.divider()
     st.subheader("▶️ Episode Playback")
 
-    # Dataset browser - look for datasets in ./datasets/
-    from pathlib import Path
-
-    datasets_dir = Path("./datasets")
-    available_datasets = []
-    if datasets_dir.exists():
-        available_datasets = sorted(
-            [d.name for d in datasets_dir.iterdir() if d.is_dir() and (d / "meta" / "info.json").exists()],
-            reverse=True,  # Most recent first
-        )
+    # Note: datasets_dir and available_datasets are defined earlier in Recording Configuration
 
     if available_datasets:
         playback_dataset = st.selectbox(
@@ -432,9 +477,8 @@ with col1:
             use_container_width=True,
             type="primary",
         ):
-            if selected_robot:
+            if robot_names_for_session:
                 with st.spinner("Starting session..."):
-                    # ... (Your existing Start Logic) ...
                     teleop_config = TeleopClientConfig(
                         host_address=teleop_host,
                         robot_interface=True,
@@ -450,29 +494,28 @@ with col1:
                         stream_fps=stream_fps,
                         stream_bitrate=stream_bitrate,
                         enable_recording=enable_recording,
-                        dataset_dir=dataset_dir if enable_recording else None,
+                        dataset_dir=dataset_dir if enable_recording and not resume_recording else None,
+                        resume_dataset=resume_dataset_path if enable_recording and resume_recording else None,
                         repo_id=hf_repo_id if enable_recording and push_to_hub_enabled else None,
+                        max_episodes=max_episodes if enable_recording and max_episodes > 0 else None,
                     )
 
-                    # Create a new ComposedRobot with the selected scene (it's a frozen dataclass)
-                    from dataclasses import replace
-
-                    robot_to_start = replace(selected_robot, scene=selected_scene)
-
                     success, msg = orchestrator.start_session(
-                        composed_robot=robot_to_start,
+                        robot_names=robot_names_for_session,
+                        scene=selected_scene,
                         laterality=selected_laterality,
                         sim_config=sim_config,
                         teleop_config=teleop_config,
                     )
                     if success:
                         st.success(msg)
-                        # Track if this is a recording session for tab navigation
                         st.session_state["recording_session_active"] = enable_recording
                         st.session_state["stream_resolution"] = (res_w, res_h)
                     else:
                         st.error(msg)
                 st.rerun()
+            else:
+                st.error("Please select at least one robot (arm or hand)")
 
     with button_col2:
         # Stop button
@@ -535,7 +578,7 @@ with col1:
             with t_col2:
                 # Show success/fail badge
                 if terminated:
-                    if info.get(RuleInfoKey.IS_SUCCESS):
+                    if info.get(RuleInfoKey.IS_SUCCESS.value):
                         st.success("✅ SUCCESS")
                     else:
                         st.error("❌ FAILED")
@@ -544,7 +587,7 @@ with col1:
 
             with t_col3:
                 # Show distance if available
-                dist = info.get(RuleInfoKey.DISTANCE)
+                dist = info.get(RuleInfoKey.DISTANCE.value)
                 if dist is not None:
                     st.metric("Distance to Goal", f"{dist:.3f}m")
 
@@ -690,7 +733,7 @@ if status.state == SessionState.RUNNING and st.session_state.get("recording_sess
 
         with t_col2:
             if terminated:
-                if info.get(RuleInfoKey.IS_SUCCESS):
+                if info.get(RuleInfoKey.IS_SUCCESS.value):
                     st.success("✅ SUCCESS")
                 else:
                     st.error("❌ FAILED")
@@ -698,13 +741,17 @@ if status.state == SessionState.RUNNING and st.session_state.get("recording_sess
                 st.info("🏃 RUNNING")
 
         with t_col3:
-            dist = info.get(RuleInfoKey.DISTANCE)
+            dist = info.get(RuleInfoKey.DISTANCE.value)
             if dist is not None:
                 st.metric("Distance to Goal", f"{dist:.3f}m")
 
         with t_col4:
             recorded_count = max(0, ep_id - 1)
-            st.metric("Recorded", str(recorded_count))
+            max_ep = episode_status.get("max_episodes")
+            if max_ep:
+                st.metric("Recorded", f"{recorded_count} / {max_ep}")
+            else:
+                st.metric("Recorded", str(recorded_count))
 
     # Recording status badge
     if ep_state == "recording":
@@ -725,33 +772,62 @@ if status.state == SessionState.RUNNING and st.session_state.get("recording_sess
 
     # Episode info
     recorded_count = max(0, ep_id - 1)
+    max_ep = episode_status.get("max_episodes")
     if ep_state != "idle":
-        st.caption(f"Episode {ep_id} • {frame_count} frames • {recorded_count} recorded so far")
+        ep_info = f"Episode {ep_id}"
+        if max_ep:
+            ep_info += f" of {max_ep}"
+        st.caption(f"{ep_info} • {frame_count} frames • {recorded_count} recorded so far")
 
     # Auto-transition on success (if recording)
     if "error" not in task_status:
-        terminated = task_status.get("terminated", False)
-        info = task_status.get("info", {})
-        is_success = info.get(RuleInfoKey.IS_SUCCESS, False)
+        # Check if task status matches current episode to avoid race conditions during transitions
+        task_ep_id = task_status.get("episode_id")
 
-        if terminated and is_success and ep_state == "recording":
-            # Flash toast for immediate feedback
-            st.toast("✅ Task Success! Transitioning to next episode...")
-            logger.info("🏁 Auto-transition triggered")
+        if task_ep_id is not None and int(task_ep_id) == int(ep_id):
+            logger.info(
+                f"🔄 Processing task status for episode {ep_id} (task_ep_id={task_ep_id}, terminated={task_status.get('terminated')})"
+            )
+            terminated = task_status.get("terminated", False)
+            info = task_status.get("info", {})
+            # Use .value since keys become strings after JSON serialization
+            is_success = info.get(RuleInfoKey.IS_SUCCESS.value, False)
 
-            # Trigger same logic as 'Next Episode' button
-            countdown_val = st.session_state.get("countdown_break", 3)
-            orchestrator.send_teleop_command(Command.pause)
-            orchestrator.pause_recording()
-            success, msg = orchestrator.next_episode(paused=True)
-            if success:
-                orchestrator.send_teleop_command(Command.reset)
-                st.session_state["countdown_active"] = True
-                st.session_state["countdown_remaining"] = countdown_val
-                st.session_state["pending_resume"] = True
-            else:
-                st.error(f"❌ Failed to transition to next episode: {msg}")
-            st.rerun()
+            # --- Auto-transition Logic with Debouncing ---
+            # Avoid multiple triggers for the same episode ID (race condition)
+            last_triggered = st.session_state.get("last_auto_transition_ep", -1)
+
+            if (
+                (terminated or task_status.get("truncated", False))
+                and auto_next_episode
+                and ep_state == "recording"
+                and int(ep_id) != last_triggered
+            ):
+                # Mark this episode as already triggered for transition
+                st.session_state["last_auto_transition_ep"] = int(ep_id)
+
+                # Determine appropriate message
+                msg = (
+                    "✅ Task Success! Transitioning..."
+                    if is_success
+                    else "⏱️ Episode Terminated. Transitioning..."
+                )
+                st.toast(msg)
+                logger.info(f"🏁 Auto-transition triggered for Ep {ep_id}: {msg}")
+
+                # Trigger same logic as 'Next Episode' button
+                countdown_val = st.session_state.get("countdown_break", 3)
+                orchestrator.send_teleop_command(Command.pause, use_handshake=True)
+                orchestrator.send_teleop_command(Command.home, use_handshake=True)
+                orchestrator.pause_recording()
+                success, msg = orchestrator.next_episode(paused=True)
+                if success:
+                    st.session_state["countdown_active"] = True
+                    st.session_state["countdown_remaining"] = countdown_val
+                    st.session_state["pending_resume"] = True
+                else:
+                    st.error(f"❌ Failed to transition to next episode: {msg}")
+                st.rerun()
 
     # Full-screen video stream with margins
     stream_url = "http://localhost:8080"
@@ -774,6 +850,30 @@ if status.state == SessionState.RUNNING and st.session_state.get("recording_sess
                 f'<div class="countdown-container"><div class="countdown-text">Starting in {remaining}...</div></div>',
                 unsafe_allow_html=True,
             )
+
+            # Cancel button during countdown - allows stopping without creating a trash episode
+            if st.button("⏹️ Cancel & Stop Recording", use_container_width=True, type="secondary"):
+                # Clear all pending states
+                st.session_state["countdown_active"] = False
+                st.session_state["pending_start_recording"] = False
+                st.session_state["pending_resume"] = False
+
+                # Stop recording cleanly - this saves any previous episode and finalizes dataset
+                with st.spinner("Finalizing dataset..."):
+                    st.session_state["dataset_finalizing"] = True
+                    success, msg = orchestrator.stop_recording()
+                    st.session_state["dataset_finalizing"] = False
+
+                if success:
+                    st.success("Recording stopped cleanly (previous episode saved)")
+                    # Show push dialog if push to hub was enabled
+                    if st.session_state.get("push_to_hub_enabled"):
+                        st.session_state["show_push_dialog"] = True
+                    st.session_state["recording_finished"] = True
+                else:
+                    st.error(msg)
+                st.rerun()
+
             import time
 
             time.sleep(1)
@@ -784,8 +884,8 @@ if status.state == SessionState.RUNNING and st.session_state.get("recording_sess
             st.session_state["countdown_active"] = False
             if st.session_state.get("pending_start_recording", False):
                 st.session_state["pending_start_recording"] = False
-                # Resume teleop movement first
-                orchestrator.send_teleop_command(Command.resume)
+                # Finish transition (reset + resume) via orchestrator
+                orchestrator.finish_episode_transition()
                 success, msg = orchestrator.start_recording()
                 if success:
                     st.toast("Recording started!")
@@ -793,16 +893,16 @@ if status.state == SessionState.RUNNING and st.session_state.get("recording_sess
                     st.error(msg)
             elif st.session_state.get("pending_resume", False):
                 st.session_state["pending_resume"] = False
-                # Fetch latest episode status to get current ID
-                episode_status = orchestrator.get_episode_status()
-                current_ep_id = episode_status.get("episode_id", 0) if "error" not in episode_status else 0
-
-                # Resume teleop movement first
-                orchestrator.send_teleop_command(Command.resume)
+                # Finish transition (reset + resume) via orchestrator
+                orchestrator.finish_episode_transition()
 
                 # Resume recording
                 success, msg = orchestrator.resume_recording()
                 if success:
+                    episode_status = orchestrator.get_episode_status()
+                    current_ep_id = (
+                        episode_status.get("episode_id", 0) if "error" not in episode_status else 0
+                    )
                     st.toast(f"Episode {current_ep_id} started!")
                 else:
                     st.error(f"Failed to resume: {msg}")
@@ -823,7 +923,7 @@ if status.state == SessionState.RUNNING and st.session_state.get("recording_sess
                 type="primary",
                 key="rec_start_btn",
             ):
-                orchestrator.send_teleop_command(Command.reset)
+                orchestrator.prepare_for_episode()
                 st.session_state["countdown_active"] = True
                 st.session_state["countdown_remaining"] = countdown_val
                 st.session_state["pending_start_recording"] = True
@@ -855,12 +955,11 @@ if status.state == SessionState.RUNNING and st.session_state.get("recording_sess
             help="Save current episode and start next one",
             key="rec_next_btn",
         ):
-            # Pause teleop during episode transition
-            orchestrator.send_teleop_command(Command.pause)
+            # Use high-level orchestration to prepare and transition
+            orchestrator.prepare_for_episode()
             orchestrator.pause_recording()
             success, msg = orchestrator.next_episode(paused=True)
             if success:
-                orchestrator.send_teleop_command(Command.reset)
                 st.session_state["countdown_active"] = True
                 st.session_state["countdown_remaining"] = countdown_val
                 st.session_state["pending_resume"] = True
@@ -892,10 +991,9 @@ if status.state == SessionState.RUNNING and st.session_state.get("recording_sess
             help="Save current episode and finalize dataset",
             key="rec_stop_btn",
         ):
-            # Pause teleop when stopping recording
-            orchestrator.send_teleop_command(Command.pause)
             with st.spinner("Finalizing dataset..."):
                 st.session_state["dataset_finalizing"] = True
+                # orchestrator.stop_recording() now handles pausing teleop internally
                 success, msg = orchestrator.stop_recording()
                 st.session_state["dataset_finalizing"] = False
 

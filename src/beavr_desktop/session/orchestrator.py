@@ -5,11 +5,12 @@ from enum import Enum
 
 import zmq
 from beavr_configs.core.enums import Command, HandSide
+from beavr_configs.desktop.defaults import DEFAULT_DESKTOP_HOST
 from beavr_configs.desktop.schemas import SessionConfig
 from beavr_configs.sim.protocol import DiscoveryCommand, SceneId, SimSettingsCommand
-from beavr_configs.sim.schemas import ComposedRobot, SimResponse, SimServerConfig
-from beavr_configs.teleop.protocol import TeleopCommand, TeleopPorts
-from beavr_configs.teleop.schemas import TeleopClientConfig
+from beavr_configs.sim.schemas import SimResponse, SimServerConfig
+from beavr_configs.teleop import HandshakeCommand, TeleopPorts
+from beavr_configs.teleop.schemas import ComponentType, PortName, TeleopClientConfig
 from beavr_network.network.utils import wait_for_server_ready
 
 from .manager import ProcessManager
@@ -105,7 +106,6 @@ class SimSettingsClient:
             logger.error(f"Error sending command {cmd}: {e}")
             self._socket = None  # Force reconnect on next try
             return SimResponse(success=False, error=str(e))
-
 
     def close(self):
         if self._socket:
@@ -224,7 +224,8 @@ class SessionOrchestrator:
 
     def start_session(
         self,
-        composed_robot: ComposedRobot,
+        robot_names: list[str],
+        scene: SceneId,
         laterality: HandSide,
         sim_config: SimServerConfig | None = None,
         teleop_config: TeleopClientConfig | None = None,
@@ -232,7 +233,8 @@ class SessionOrchestrator:
         """Start a complete teleop session.
 
         Args:
-            composed_robot: The composed robot to use
+            robot_names: List of robot config names (e.g., ["arm_xarm7", "gripper_xarm7"])
+            scene: Scene to load
             laterality: Hand laterality enum
             sim_config: Optional custom sim server config
             teleop_config: Optional custom teleop client config
@@ -250,10 +252,14 @@ class SessionOrchestrator:
         sim_config = sim_config or SimServerConfig()
         teleop_config = teleop_config or TeleopClientConfig()
 
+        # Sync robots: pass selected robot_names and laterality to sim server
+        sim_config.robot_names = robot_names
+        sim_config.laterality = laterality
+
         # Build session config
         self._current_config = SessionConfig(
-            robot_names=composed_robot.robot_names,
-            scene=composed_robot.scene,
+            robot_names=robot_names,
+            scene=scene,
             laterality=laterality,
             sim=sim_config,
             teleop=teleop_config,
@@ -272,10 +278,9 @@ class SessionOrchestrator:
                     self._error_message = f"LiveKit setup failed: {msg}"
                     return False, self._error_message
 
-            # Step 1: Start sim server
             self._state = SessionState.STARTING_SIM
             success, msg = self._pm.start_sim(
-                scene=composed_robot.scene,
+                scene=scene,
                 config=sim_config,
             )
             if not success:
@@ -286,7 +291,7 @@ class SessionOrchestrator:
             # Step 2: Wait for sim to be ready using shared utility
             self._state = SessionState.WAITING_FOR_SIM
             is_ready = wait_for_server_ready(
-                host="127.0.0.1",
+                host=DEFAULT_DESKTOP_HOST,
                 port=sim_config.discovery_port,
                 timeout_sec=self.SIM_STARTUP_TIMEOUT_SEC,
                 check_interval_sec=self.SIM_READY_CHECK_INTERVAL_SEC,
@@ -299,10 +304,9 @@ class SessionOrchestrator:
                 self._error_message = "Sim server failed to become ready"
                 return False, self._error_message
 
-            # Step 3: Start teleop client
             self._state = SessionState.STARTING_TELEOP
             success, msg = self._pm.start_teleop(
-                robot_names=composed_robot.robot_names,
+                robot_names=robot_names,
                 laterality=laterality_str,
                 config=teleop_config,
             )
@@ -314,12 +318,12 @@ class SessionOrchestrator:
 
             # Step 4: Wait for teleop to be ready
             is_teleop_ready = wait_for_server_ready(
-                host="127.0.0.1",
+                host=DEFAULT_DESKTOP_HOST,
                 port=TeleopPorts.READY,
                 timeout_sec=self.SIM_STARTUP_TIMEOUT_SEC,
                 check_interval_sec=self.SIM_READY_CHECK_INTERVAL_SEC,
                 is_alive_callback=lambda: self._pm.is_running("teleop"),
-                command=TeleopCommand,
+                command=HandshakeCommand,
             )
             if not is_teleop_ready:
                 self._pm.stop_all()
@@ -327,17 +331,18 @@ class SessionOrchestrator:
                 self._error_message = "Teleop failed to become ready"
                 return False, self._error_message
 
-            # Step 5: If recording is enabled, pause teleop until user clicks Start Recording
+            # Step 5: If recording is enabled, pause and home teleop until user clicks Start Recording
             if sim_config.enable_recording:
-                self.send_teleop_command(Command.pause)
-                logger.info("📼 Recording enabled - teleop paused until Start Recording")
+                logger.info("📼 Recording enabled - pausing and homing robot...")
+                self.send_teleop_command(Command.pause, use_handshake=True)
+                self.send_teleop_command(Command.home, use_handshake=True)
 
             self._state = SessionState.RUNNING
             self._settings_client = SimSettingsClient(
-                host="127.0.0.1",
+                host=DEFAULT_DESKTOP_HOST,
                 port=sim_config.settings_port,
             )
-            logger.info(f"🚀 Session started: {composed_robot.name} ({laterality_str})")
+            logger.info(f"🚀 Session started: {', '.join(robot_names)} ({laterality_str})")
             return True, "Session started successfully"
 
         except Exception as e:
@@ -434,6 +439,10 @@ class SessionOrchestrator:
             return False, res.error
         finalized = res.data.get("finalized", False)
         msg = "Recording stopped and dataset finalized" if finalized else "Recording stopped"
+
+        # Ensure robot is paused after stopping recording
+        self.send_teleop_command(Command.pause, use_handshake=True)
+
         return True, msg
 
     def push_to_hub(self) -> tuple[bool, str]:
@@ -493,7 +502,6 @@ class SessionOrchestrator:
             return {"error": res.error}
         return res.data
 
-
     def get_session_info(self) -> SessionInfo | None:
         """Get information about the current session."""
         return self._current_info
@@ -552,68 +560,82 @@ class SessionOrchestrator:
             return {"error": res.error, "is_playing": False}
         return res.data
 
+    def prepare_for_episode(self) -> tuple[bool, str]:
+        """Pause robot and move to home pose in preparation for a new episode.
 
-    def send_teleop_command(self, command: Command) -> tuple[bool, str]:
+        This should be called at the start of a transition (e.g., when the countdown begins).
+        """
+        logger.info("🎬 Preparing for episode: pausing and homing...")
+        self.send_teleop_command(Command.pause, use_handshake=True)
+        return self.send_teleop_command(Command.home, use_handshake=True)
+
+    def finish_episode_transition(self) -> tuple[bool, str]:
+        """Reset coordinates and resume teleop for a new episode.
+
+        This should be called after the transition/countdown is complete.
+        """
+        logger.info("🎬 Finishing episode transition: resetting and resuming...")
+        self.send_teleop_command(Command.reset, use_handshake=True)
+        return self.send_teleop_command(Command.resume, use_handshake=True)
+
+    def send_teleop_command(self, command: Command, use_handshake: bool = False) -> tuple[bool, str]:
         """Send a high-level command to the teleop system.
 
-        This currently sends the command to the default detector-to-operator port (8300)
-        which the Operator components subscribe to for InputFrame messages.
+        Args:
+            command: The command to send (resume, pause, reset, home)
+            use_handshake: Whether to use handshake for delivery confirmation.
+                          If True, will use send_teleop_command_with_handshake.
+
+        Returns:
+            tuple: (success, message)
         """
+        if use_handshake:
+            # Map Command to HandshakeCommand
+            from beavr_configs.teleop.protocol import HandshakeCommand
+
+            mapping = {
+                Command.resume: HandshakeCommand.RESUME,
+                Command.pause: HandshakeCommand.PAUSE,
+                Command.reset: HandshakeCommand.RESET,
+                Command.home: HandshakeCommand.HOME,
+            }
+            handshake_cmd = mapping.get(command)
+            if handshake_cmd:
+                return self.send_teleop_command_with_handshake(handshake_cmd)
+
         if self._state != SessionState.RUNNING:
             return False, "Session not running"
 
-        import numpy as np
         import zmq
-        from beavr_network.schemas.fbs.teleop.IsRelative import IsRelative
-        from beavr_network.schemas.message_builder import InputFrameBuilder
 
         context = zmq.Context.instance()
         socket = context.socket(zmq.PUB)
         # Using a small linger to avoid hanging on close
         socket.setsockopt(zmq.LINGER, 100)
 
-        # Default detector port from beavr_configs.teleop.defaults.PORT_RANGES
-        det_port = 8300
         try:
-            socket.connect(f"tcp://127.0.0.1:{det_port}")
+            # Send CommandMessage to 'teleop_state' topic
+            from beavr_configs.teleop import definitions
+            from beavr_configs.teleop.protocol import TeleopPorts
+            from beavr_network.schemas.message_builder import CommandMessageBuilder
 
-            # Build a minimal InputFrame with just the command
-            builder = InputFrameBuilder()
+            session = self._pm.teleop_session
+            host = session.teleop_host if session else DEFAULT_DESKTOP_HOST
 
-            # Determine which sides to send to based on session config
-            if self._current_config:
-                sides = []
-                if self._current_config.laterality in (HandSide.right, HandSide.bimanual):
-                    sides.append(HandSide.right)
-                if self._current_config.laterality in (HandSide.left, HandSide.bimanual):
-                    sides.append(HandSide.left)
-            else:
-                # Fallback to both if config not available
-                sides = [HandSide.right, HandSide.left]
+            # Use dedicated TELEOP_STATE port from protocol
+            port = TeleopPorts.TELEOP_STATE
+            socket.connect(f"tcp://{host}:{port}")
 
-            for side in sides:
-                # Topic naming convention: {definitions.INPUT_FRAME}_{side.name}
-                topic = f"input_frame_{side.name}"
+            topic = definitions.TELEOP_STATE
 
-                # Build a command-only InputFrame.
-                # Operators (e.g. ArmOperator) consume high-level commands via the
-                # InputFrame stream to ensure synchronization with the control loop.
-                # These zeros satisfy the FlatBuffer schema requirement for vectors.
-                # Schema expects flattened 1D arrays:
-                # - coordinate_frame: 12 elements (3x4 transformation)
-                # - keypoints: 78 elements (26 keypoints * 3 coordinates)
-                input_frame = builder.build_input_frame(
-                    hand_side=side,
-                    command=command,
-                    coordinate_frame=np.zeros((12,), dtype=np.float32),
-                    keypoints=np.zeros((78,), dtype=np.float32),
-                    is_relative=IsRelative.absolute,
-                )
+            # Build CommandMessage FlatBuffer
+            builder = CommandMessageBuilder()
+            cmd_msg = builder.build_command_message(command)
 
-                socket.send_string(topic, zmq.SNDMORE)
-                socket.send(input_frame)
+            socket.send_string(topic, zmq.SNDMORE)
+            socket.send(cmd_msg)
 
-            logger.info(f"📤 Sent {command.name} command to {', '.join(s.name for s in sides)} teleop")
+            logger.info(f"📤 Sent {command.name} command to {topic}")
             return True, f"Sent {command.name} to teleop"
 
         except Exception as e:
@@ -621,3 +643,103 @@ class SessionOrchestrator:
             return False, str(e)
         finally:
             socket.close()
+
+    def send_teleop_command_with_handshake(
+        self, command: HandshakeCommand, timeout: float = 3.0
+    ) -> tuple[bool, str]:
+        """Send a teleop command and wait for acknowledgments from all components.
+
+        This ensures that all components (arm/hand operators and interfaces)
+        have received and acknowledged the command before proceeding.
+
+        Args:
+            command: The HandshakeCommand to send (e.g., HandshakeCommand.RESET)
+            timeout: Maximum time to wait for acknowledgment (default: 3.0 seconds)
+
+        Returns:
+            Tuple of (success, message)
+        """
+        from beavr_configs.teleop.protocol import (
+            HandshakeType,
+        )
+        from beavr_network.network.handshake import HandshakeCoordinator
+
+        if self._state != SessionState.RUNNING:
+            return False, "Session not running"
+
+        # Send the command via the regular send_teleop_command first
+        try:
+            cmd_enum = Command[command.name.lower()]
+        except KeyError:
+            return False, f"No corresponding Command enum for HandshakeCommand.{command.name}"
+
+        result, msg = self.send_teleop_command(cmd_enum)
+        if not result:
+            return False, f"Failed to send command {command}: {msg}"
+
+        # Wait for acknowledgment from each component handshake server
+        try:
+            session = self._pm.teleop_session
+            if not session:
+                return False, "Teleop session not found"
+
+            # 1. Identify all components that have handshake servers
+            # Operators
+            operator_configs = [
+                c
+                for c in session.components
+                if ComponentType.OPERATOR in c.type.lower() and hasattr(c, PortName.HANDSHAKE)
+            ]
+            # Interfaces
+            interface_configs = [
+                c
+                for c in session.components
+                if ComponentType.INTERFACE in c.type.lower() and hasattr(c, PortName.HANDSHAKE)
+            ]
+
+            coordinator = HandshakeCoordinator.get_instance()
+            server_ids = []
+
+            # 2. Register each operator's handshake server
+            for config in operator_configs:
+                server_id = f"{config.operator_name}_{HandshakeType.OPERATOR.value}"
+                server_ids.append(server_id)
+                if not coordinator.is_subscriber_registered(server_id):
+                    # Use component-specific host (e.g., 127.0.0.1 for local integration tests)
+                    coordinator.register_subscriber(server_id, config.host, config.handshake_port)
+
+            # 3. Register each interface's handshake server
+            for config in interface_configs:
+                # Name property for HandInterface is robot_name_SIDE
+                # We need to construct the name as it appears in the Interface component
+                if "hand" in config.type.lower() or "gripper" in config.type.lower():
+                    # HandInterfaceConfig doesn't have robot_name directly in some contexts, but it should in TeleopComponentConfig
+                    name = f"{config.robot_name}_{config.hand_side.name}"
+                else:
+                    name = config.robot_name
+
+                server_id = f"{name}_{HandshakeType.INTERFACE.value}"
+                server_ids.append(server_id)
+                if not coordinator.is_subscriber_registered(server_id):
+                    coordinator.register_subscriber(server_id, config.host, config.handshake_port)
+
+            if not server_ids:
+                logger.warning(f"⚠️ No components found for {command} handshake.")
+                return True, f"{command} sent (no components to acknowledge)"
+
+            # 4. Request acknowledgments from all components
+            logger.info(
+                f"⏳ Waiting for {command} acknowledgment from {len(server_ids)} components: {', '.join(server_ids)}..."
+            )
+            success = coordinator.request_acknowledgments(server_ids, timeout=timeout, ping=command.encode())
+
+            if success:
+                logger.info(f"🔄 {command} command acknowledged by all components")
+                return True, f"{command} acknowledged"
+            else:
+                logger.warning(f"⚠️ {command} command sent but not all components acknowledged (timeout)")
+                return False, f"{command} acknowledgment timed out"
+
+        except Exception as e:
+            logger.error(f"Error in handshake: {e}")
+            return False, str(e)
