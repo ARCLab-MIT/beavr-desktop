@@ -18,7 +18,6 @@ from beavr_configs.sim.schemas import RuleInfoKey, SimServerConfig
 from beavr_configs.teleop import check_vr_connection
 from beavr_configs.teleop.protocol import DEFAULT_TELEOP_HOST
 from beavr_configs.teleop.schemas import TeleopClientConfig
-from beavr_sim.scenes import list_scenes
 
 from beavr_desktop.session.manager import ProcessManager
 from beavr_desktop.session.orchestrator import SessionOrchestrator, SessionState
@@ -111,6 +110,9 @@ def init_session_state():
     if "hub_validation_message" not in st.session_state:
         st.session_state.hub_validation_message = ""
 
+    if "last_scene" not in st.session_state:
+        st.session_state.last_scene = None
+
 
 init_session_state()
 orchestrator: SessionOrchestrator = st.session_state.orchestrator
@@ -127,25 +129,83 @@ st.caption("Simulation & Teleoperation Control")
 with st.sidebar:
     st.header("⚙️ Configuration")
 
+    # Task selection
+    from beavr_configs.sim.protocol import SceneId
+    from beavr_configs.sim.scenes import list_available_scenes as list_scenes
+    from beavr_configs.sim.scenes import load_scene_yaml
+
+    available_scenes = list_scenes()
+    selected_scene_str = st.selectbox(
+        "🎯 Active Task",
+        available_scenes,
+        index=0,
+        format_func=lambda x: x.replace("_", " ").title(),
+        help="Select the environment and task rules to load",
+    )
+    selected_scene = SceneId(selected_scene_str)
+
     # Robot selection - separate arm and hand/gripper dropdowns
     all_robots = get_available_robots()
     available_arms = [r for r in all_robots if r.startswith("arm_")]
     available_hands = [r for r in all_robots if r.startswith("hand_") or r.startswith("gripper_")]
+    hand_options = ["None"] + available_hands
+
+    # Handle automatic defaulting when scene changes
+    if st.session_state.last_scene != selected_scene:
+        # Load defaults from scene YAML
+        try:
+            scene_yaml = load_scene_yaml(selected_scene)
+            scene_robots = scene_yaml.get("robots", [])
+
+            # Find arm and hand
+            default_arm = None
+            default_hand = "None"
+
+            for rob in scene_robots:
+                cfg = rob.get("config")
+                if cfg in available_arms:
+                    default_arm = cfg
+                elif cfg in available_hands:
+                    default_hand = cfg
+
+            # Update session state
+            if default_arm and default_arm in available_arms:
+                st.session_state.selected_arm_idx = available_arms.index(default_arm)
+            else:
+                st.session_state.selected_arm_idx = 0
+
+            if default_hand in hand_options:
+                st.session_state.selected_hand_idx = hand_options.index(default_hand)
+            else:
+                st.session_state.selected_hand_idx = 0
+
+        except Exception as e:
+            logger.error(f"Failed to load scene defaults: {e}")
+            st.session_state.selected_arm_idx = 0
+            st.session_state.selected_hand_idx = 0
+
+        st.session_state.last_scene = selected_scene
 
     selected_arm = st.selectbox(
         "🦾 Arm",
         available_arms,
-        index=0 if available_arms else None,
+        index=st.session_state.get("selected_arm_idx", 0),
         help="Select the robot arm to use",
+        key="arm_selector",
+        on_change=lambda: st.session_state.update(
+            {"selected_arm_idx": available_arms.index(st.session_state.arm_selector)}
+        ),
     )
 
-    # Add "None" option for hand/gripper (arm-only setups)
-    hand_options = ["None"] + available_hands
     selected_hand_raw = st.selectbox(
         "🤚 Hand / Gripper",
         hand_options,
-        index=0,
+        index=st.session_state.get("selected_hand_idx", 0),
         help="Select the end effector (hand or gripper), or None for arm-only",
+        key="hand_selector",
+        on_change=lambda: st.session_state.update(
+            {"selected_hand_idx": hand_options.index(st.session_state.hand_selector)}
+        ),
     )
     selected_hand = None if selected_hand_raw == "None" else selected_hand_raw
 
@@ -158,19 +218,6 @@ with st.sidebar:
     with st.expander("Robot Details", expanded=False):
         st.text(f"Arm: {selected_arm or 'None'}")
         st.text(f"Hand/Gripper: {selected_hand or 'None'}")
-
-    # Task selection
-    from beavr_configs.sim.protocol import SceneId
-
-    available_scenes = list_scenes()
-    selected_scene_str = st.selectbox(
-        "🎯 Active Task",
-        available_scenes,
-        index=0,
-        format_func=lambda x: x.replace("_", " ").title(),
-        help="Select the environment and task rules to load",
-    )
-    selected_scene = SceneId(selected_scene_str)
 
     # Laterality selection
     # Use config map keys for display (right, left, bimanual)
