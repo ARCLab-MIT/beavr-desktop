@@ -58,6 +58,7 @@ class ProcessManager:
     def __init__(self):
         """Initialize the process manager."""
         self._processes: dict[str, subprocess.Popen] = {}
+        self._teleop_session = None  # TeleopSession populated on start_teleop
 
         # Register this instance for cleanup
         _active_managers.add(self)
@@ -191,6 +192,10 @@ class ProcessManager:
             operate=config.operate,
             robot_interface=config.robot_interface,
         )
+
+        # Build component configurations so we can inspect ports
+        session.load()
+        self._teleop_session = session
 
         import json
 
@@ -346,3 +351,8 @@ class ProcessManager:
         # Process exited
         del self._processes[key]
         return "EXITED"
+
+    @property
+    def teleop_session(self):
+        """Get the current teleop session if it exists."""
+        return self._teleop_session
