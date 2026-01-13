@@ -12,7 +12,7 @@ from pathlib import Path
 
 import streamlit as st
 from beavr_configs.cameras.defaults import DEFAULT_PROFILE
-from beavr_configs.core.enums import Command, HandSide
+from beavr_configs.core.enums import HandSide
 from beavr_configs.robots import get_available_robots
 from beavr_configs.sim.schemas import RuleInfoKey, SimServerConfig
 from beavr_configs.teleop import check_vr_connection
@@ -131,8 +131,7 @@ with st.sidebar:
 
     # Task selection
     from beavr_configs.sim.protocol import SceneId
-    from beavr_configs.sim.scenes import list_available_scenes as list_scenes
-    from beavr_configs.sim.scenes import load_scene_yaml
+    from beavr_configs.sim.scenes import list_available_scenes as list_scenes, load_scene_yaml
 
     available_scenes = list_scenes()
     selected_scene_str = st.selectbox(
@@ -334,20 +333,58 @@ with st.sidebar:
     )
 
     resume_dataset_path = None
+    resume_repo_id = st.session_state.get("resume_repo_id", "")
     if resume_recording and enable_recording:
-        # Use existing dataset selector
-        if available_datasets:
-            resume_dataset = st.selectbox(
-                "Dataset to Resume",
-                available_datasets,
-                index=0,
-                help="Select dataset to continue recording to",
-            )
-            resume_dataset_path = str(datasets_dir / resume_dataset)
-            st.caption(f"📂 Will resume recording to: `{resume_dataset_path}`")
-        else:
-            st.warning("No existing datasets found in ./datasets/")
-            resume_recording = False
+        resume_source = st.radio(
+            "Resume Source",
+            ["Local", "HF Hub"],
+            horizontal=True,
+            index=0,
+            help="Choose whether to resume from a local directory or a repository on Hugging Face Hub",
+        )
+
+        if resume_source == "Local":
+            if available_datasets:
+                resume_dataset = st.selectbox(
+                    "Local Dataset to Resume",
+                    available_datasets,
+                    index=0,
+                    help="Select a locally recorded dataset to continue recording to",
+                )
+                resume_dataset_path = str(datasets_dir / resume_dataset)
+                st.caption(f"📂 Will resume recording to: `{resume_dataset_path}`")
+            else:
+                st.warning("No existing datasets found in ./datasets/")
+                # Don't force disable, they might want to use Hub instead
+        else:  # HF Hub
+            vcol1, vcol2 = st.columns([3, 1])
+            with vcol1:
+                resume_repo_id = st.text_input(
+                    "HF Repo ID to Resume",
+                    value=resume_repo_id,
+                    placeholder="username/dataset-name",
+                    help="Enter the repository ID from Hugging Face Hub to download and resume",
+                )
+            with vcol2:
+                if st.button("Download Check", key="validate_resume", disabled=not resume_repo_id):
+                    with st.spinner("Checking..."):
+                        from huggingface_hub import HfApi
+
+                        api = HfApi()
+                        try:
+                            api.repo_info(resume_repo_id, repo_type="dataset")
+                            st.toast(f"✅ Found {resume_repo_id} on Hub")
+                        except Exception as e:
+                            st.error(f"❌ Not found: {e}")
+
+            st.session_state["resume_repo_id"] = resume_repo_id
+            if resume_repo_id:
+                # Local directory for Hub datasets (use underscore for namespace)
+                hub_dir_name = resume_repo_id.replace("/", "_")
+                resume_dataset_path = str(datasets_dir / hub_dir_name)
+                st.caption(f"📂 Repository will be cached/resumed at: `{resume_dataset_path}`")
+    else:
+        resume_source = None
 
     # New dataset configuration (only show if not resuming)
     if not resume_recording:
@@ -380,12 +417,13 @@ with st.sidebar:
         help="Dataset will be pushed to HF Hub after recording stops",
     )
 
+    hf_repo_id = st.session_state.get("hf_repo_id", "")
     if push_to_hub_enabled:
         vcol1, vcol2 = st.columns([3, 1])
         with vcol1:
             hf_repo_id = st.text_input(
                 "HF Repo ID",
-                value=st.session_state.get("hf_repo_id", ""),
+                value=hf_repo_id,
                 placeholder="username/dataset-name",
                 help="Hugging Face repository ID to push to",
                 disabled=status.state == SessionState.RUNNING,
@@ -543,7 +581,9 @@ with col1:
                         enable_recording=enable_recording,
                         dataset_dir=dataset_dir if enable_recording and not resume_recording else None,
                         resume_dataset=resume_dataset_path if enable_recording and resume_recording else None,
-                        repo_id=hf_repo_id if enable_recording and push_to_hub_enabled else None,
+                        repo_id=(resume_repo_id if resume_source == "HF Hub" else hf_repo_id)
+                        if enable_recording
+                        else None,
                         max_episodes=max_episodes if enable_recording and max_episodes > 0 else None,
                     )
 
@@ -864,8 +904,7 @@ if status.state == SessionState.RUNNING and st.session_state.get("recording_sess
 
                 # Trigger same logic as 'Next Episode' button
                 countdown_val = st.session_state.get("countdown_break", 3)
-                orchestrator.send_teleop_command(Command.pause, use_handshake=True)
-                orchestrator.send_teleop_command(Command.home, use_handshake=True)
+                orchestrator.prepare_for_episode()
                 orchestrator.pause_recording()
                 success, msg = orchestrator.next_episode(paused=True)
                 if success:
@@ -1023,11 +1062,17 @@ if status.state == SessionState.RUNNING and st.session_state.get("recording_sess
             help="Discard current episode and redo it",
             key="rec_redo_btn",
         ):
-            success, msg = orchestrator.redo_episode()
+            # Use high-level orchestration to prepare and transition for Redo
+            orchestrator.prepare_for_episode()
+            orchestrator.pause_recording()
+            success, msg = orchestrator.redo_episode(paused=True)
             if success:
-                st.toast(msg)
+                st.session_state["countdown_active"] = True
+                st.session_state["countdown_remaining"] = countdown_val
+                st.session_state["pending_resume"] = True
             else:
                 st.error(msg)
+                orchestrator.resume_recording()
             st.rerun()
 
     with rec_col4:

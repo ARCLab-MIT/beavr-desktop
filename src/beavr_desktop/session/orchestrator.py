@@ -390,11 +390,11 @@ class SessionOrchestrator:
             return False, res.error
         return True, f"Started episode {res.data.get('episode_id')}"
 
-    def redo_episode(self) -> tuple[bool, str]:
+    def redo_episode(self, paused: bool = True) -> tuple[bool, str]:
         """Trigger redo episode in simulation."""
         if not self._settings_client:
             return False, "Session not running"
-        res = self._settings_client.send_command(SimSettingsCommand.EPISODE_REDO)
+        res = self._settings_client.send_command(SimSettingsCommand.EPISODE_REDO, payload={"paused": paused})
         if res.error:
             return False, res.error
         return True, f"Redoing episode {res.data.get('episode_id')}"
@@ -737,8 +737,11 @@ class SessionOrchestrator:
                 logger.info(f"🔄 {command} command acknowledged by all components")
                 return True, f"{command} acknowledged"
             else:
-                logger.warning(f"⚠️ {command} command sent but not all components acknowledged (timeout)")
-                return False, f"{command} acknowledgment timed out"
+                msg = f"{command} sent but acknowledgment timed out"
+                logger.warning(f"⚠️ {msg}")
+                # We return True here because the command WAS sent, and we don't want to
+                # block the entire session flow if one component is lagging.
+                return True, msg
 
         except Exception as e:
             logger.error(f"Error in handshake: {e}")
