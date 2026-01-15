@@ -4,14 +4,15 @@ from dataclasses import dataclass, field
 from enum import Enum
 
 import zmq
-from beavr_configs.core.enums import Command, HandSide
+from beavr_configs.core.enums import Command, ComponentType, HandSide
 from beavr_configs.desktop.defaults import DEFAULT_DESKTOP_HOST
 from beavr_configs.desktop.schemas import SessionConfig
+from beavr_configs.network.discovery import SimDiscovery
 from beavr_configs.sim.protocol import DiscoveryCommand, SceneId, SimSettingsCommand
 from beavr_configs.sim.schemas import SimResponse, SimServerConfig
 from beavr_configs.teleop import HandshakeCommand, TeleopPorts
-from beavr_configs.teleop.schemas import ComponentType, PortName, TeleopClientConfig
-from beavr_network.network.utils import wait_for_server_ready
+from beavr_configs.teleop.schemas import PortName, TeleopClientConfig
+from beavr_network.network.utils import fetch_discovery_info, wait_for_server_ready
 
 from .manager import ProcessManager
 
@@ -304,11 +305,23 @@ class SessionOrchestrator:
                 self._error_message = "Sim server failed to become ready"
                 return False, self._error_message
 
+            discovery = None
+            if teleop_config.sim_env:
+                logger.info("🔍 Fetching simulation discovery info...")
+                discovery_raw = fetch_discovery_info(
+                    host=DEFAULT_DESKTOP_HOST,
+                    port=sim_config.discovery_port,
+                    command=DiscoveryCommand.GET_DISCOVERY,
+                )
+                discovery = SimDiscovery.from_json(discovery_raw)
+                logger.debug(f"✅ Discovery info: {discovery}")
+
             self._state = SessionState.STARTING_TELEOP
             success, msg = self._pm.start_teleop(
                 robot_names=robot_names,
                 laterality=laterality_str,
                 config=teleop_config,
+                discovery=discovery,
             )
             if not success:
                 self._pm.stop("sim")
@@ -688,13 +701,13 @@ class SessionOrchestrator:
             operator_configs = [
                 c
                 for c in session.components
-                if ComponentType.OPERATOR in c.type.lower() and hasattr(c, PortName.HANDSHAKE)
+                if ComponentType.operator in c.type.lower() and hasattr(c, PortName.HANDSHAKE)
             ]
             # Interfaces
             interface_configs = [
                 c
                 for c in session.components
-                if ComponentType.INTERFACE in c.type.lower() and hasattr(c, PortName.HANDSHAKE)
+                if ComponentType.interface in c.type.lower() and hasattr(c, PortName.HANDSHAKE)
             ]
 
             coordinator = HandshakeCoordinator.get_instance()

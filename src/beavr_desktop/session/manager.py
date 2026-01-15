@@ -1,8 +1,4 @@
-"""Process management for BEAVR components.
-
-Handles launching, monitoring, and stopping external processes (sim server, teleop client).
-CRITICAL: This manager must NEVER leave zombie processes running.
-"""
+from __future__ import annotations
 
 import atexit
 import json
@@ -13,7 +9,10 @@ import subprocess
 import sys
 import tempfile
 import weakref
-from typing import ClassVar
+from typing import TYPE_CHECKING, ClassVar
+
+if TYPE_CHECKING:
+    from beavr_configs.network.discovery import SimDiscovery
 
 import draccus
 from beavr_configs.sim.protocol import SceneId
@@ -24,7 +23,14 @@ logger = logging.getLogger(__name__)
 
 
 # Module-level registry for cleanup on exit
-_active_managers: weakref.WeakSet["ProcessManager"] = weakref.WeakSet()
+_active_managers: weakref.WeakSet[ProcessManager] = weakref.WeakSet()
+
+
+"""Process management for BEAVR components.
+
+Handles launching, monitoring, and stopping external processes (sim server, teleop client).
+CRITICAL: This manager must NEVER leave zombie processes running.
+"""
 
 
 def _cleanup_all_on_exit() -> None:
@@ -53,7 +59,7 @@ class ProcessManager:
     """
 
     # Track all instances for global cleanup
-    _instances: ClassVar[weakref.WeakSet["ProcessManager"]] = weakref.WeakSet()
+    _instances: ClassVar[weakref.WeakSet[ProcessManager]] = weakref.WeakSet()
 
     def __init__(self):
         """Initialize the process manager."""
@@ -163,6 +169,7 @@ class ProcessManager:
         robot_names: list[str],
         laterality: str,
         config: TeleopClientConfig | None = None,
+        discovery: SimDiscovery | None = None,
     ) -> tuple[bool, str]:
         """Start the teleop client.
 
@@ -170,6 +177,7 @@ class ProcessManager:
             robot_names: List of robot config names
             laterality: Hand laterality ("right", "left", "bimanual")
             config: Optional client configuration
+            discovery: Optional simulation discovery info
 
         Returns:
             Tuple of (success, message)
@@ -184,6 +192,8 @@ class ProcessManager:
         config = config or TeleopClientConfig()
 
         # Build TeleopSession from inputs
+        # Note: Disable the subprocess KeyboardBroadcaster since beavr-desktop
+        # handles keyboard input via the web UI component (WebKeyboardBroadcaster)
         session = TeleopSession(
             robot_names=robot_names,
             laterality=HandSide[laterality],
@@ -191,10 +201,11 @@ class ProcessManager:
             teleop_host=config.host_address,
             operate=config.operate,
             robot_interface=config.robot_interface,
+            enable_keyboard_broadcaster=False,  # Desktop handles keyboard input
         )
 
         # Build component configurations so we can inspect ports
-        session.load()
+        session.load(discovery=discovery)
         self._teleop_session = session
 
         import json

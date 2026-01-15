@@ -34,3 +34,27 @@ graph TD
     H <--> I
     H <--> G
 ```
+
+## Modularization
+
+```mermaid
+graph TD
+    App[app.py] --> Styles[styles.py]
+    App --> State[state.py]
+    App --> Sidebar[sidebar/]
+    App --> Views[views/]
+
+    subgraph Sidebar Components
+        Sidebar --> TaskConfig[task_config.py]
+        Sidebar --> RobotConfig[robot_config.py]
+        Sidebar --> RecordingConfig[recording_config.py]
+        Sidebar --> OtherConfigs[...]
+    end
+
+    subgraph View Components
+        Views --> SessionControl[session_control.py]
+        Views --> Monitoring[monitoring.py]
+        Views --> RecordingView[recording_view.py]
+        Views --> OtherViews[...]
+    end
+```
