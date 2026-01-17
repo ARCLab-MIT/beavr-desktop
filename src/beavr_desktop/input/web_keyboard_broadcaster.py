@@ -233,8 +233,6 @@ class WebKeyboardBroadcaster:
         # Send
         try:
             self._socket.send(msg, zmq.NOBLOCK)
-            if self._pressed_keys:
-                logger.warning(f"📡 ZMQ Broadcast keys: {self._pressed_keys}, cmd: {self._current_command}")
         except zmq.Again:
             pass  # Socket buffer full, skip this frame
         except Exception as e:

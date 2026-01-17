@@ -53,7 +53,7 @@ with st.sidebar:
     selected_scene = render_task_config()
     robot_data = render_robot_config(selected_scene)
     teleop_host = render_input_config()
-    streaming_data = render_streaming_config()
+    streaming_data = render_streaming_config(selected_scene)
     recording_data = render_recording_config()
     hub_data = render_hub_config(status, recording_data["enable_recording"])
     render_playback_config(status, recording_data["available_datasets"], recording_data["datasets_dir"])

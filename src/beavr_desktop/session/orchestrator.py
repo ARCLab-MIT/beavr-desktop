@@ -588,7 +588,9 @@ class SessionOrchestrator:
 
         This should be called after the transition/countdown is complete.
         """
-        logger.info("🎬 Finishing episode transition: resetting and resuming...")
+
+        logger.info("Finishing episode transition: resetting and resuming...")
+
         self.send_teleop_command(Command.reset, use_handshake=True)
         return self.send_teleop_command(Command.resume, use_handshake=True)
 

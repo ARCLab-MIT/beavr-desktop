@@ -2,7 +2,7 @@ import streamlit as st
 from beavr_configs.cameras.defaults import DEFAULT_PROFILE
 
 
-def render_streaming_config():
+def render_streaming_config(selected_scene=None):
     """Render streaming and graphics settings in sidebar."""
     st.divider()
     st.subheader("🌐 Streaming & Graphics")
@@ -20,7 +20,24 @@ def render_streaming_config():
         use_viewer = st.checkbox("Enable Sim Viewer", value=True)
 
     with st.expander("🔧 Advanced Stream & Sim Settings", expanded=False):
-        stream_camera = st.text_input("Stream Camera", value="overhead")
+        # Dynamically populate camera list from scene if available
+        camera_options = ["overhead"]
+        if selected_scene:
+            try:
+                from beavr_configs.sim.scenes import load_scene_yaml
+
+                scene_data = load_scene_yaml(str(selected_scene))
+                if "cameras" in scene_data:
+                    camera_options = [cam["name"] for cam in scene_data["cameras"]]
+            except Exception as e:
+                st.warning(f"Could not load cameras from scene: {e}")
+
+        stream_camera = st.selectbox(
+            "Stream Camera",
+            options=camera_options,
+            index=0,
+            help="Select Which camera to stream to LiveKit",
+        )
         col_res1, col_res2 = st.columns(2)
         with col_res1:
             res_w = st.number_input("Width", value=DEFAULT_PROFILE.width, step=8)
