@@ -346,9 +346,8 @@ class SessionOrchestrator:
 
             # Step 5: If recording is enabled, pause and home teleop until user clicks Start Recording
             if sim_config.enable_recording:
-                logger.info("📼 Recording enabled - pausing and homing robot...")
+                logger.info("📼 Recording enabled - pausing robot...")
                 self.send_teleop_command(Command.pause, use_handshake=True)
-                self.send_teleop_command(Command.home, use_handshake=True)
 
             self._state = SessionState.RUNNING
             self._settings_client = SimSettingsClient(
@@ -412,11 +411,13 @@ class SessionOrchestrator:
             return False, res.error
         return True, f"Redoing episode {res.data.get('episode_id')}"
 
-    def start_recording(self) -> tuple[bool, str]:
+    def start_recording(self, paused: bool = False) -> tuple[bool, str]:
         """Start recording session in simulation."""
         if not self._settings_client:
             return False, "Session not running"
-        res = self._settings_client.send_command(SimSettingsCommand.START_RECORDING)
+        res = self._settings_client.send_command(
+            SimSettingsCommand.START_RECORDING, payload={"paused": paused}
+        )
         if res.error:
             return False, res.error
         return True, f"Recording started (episode {res.data.get('episode_id')})"
@@ -574,13 +575,13 @@ class SessionOrchestrator:
         return res.data
 
     def prepare_for_episode(self) -> tuple[bool, str]:
-        """Pause robot and move to home pose in preparation for a new episode.
+        """Pause robot in preparation for a new episode.
 
         This should be called at the start of a transition (e.g., when the countdown begins).
+        Homing is not needed here because task.reset() handles initial positioning.
         """
-        logger.info("🎬 Preparing for episode: pausing and homing...")
-        self.send_teleop_command(Command.pause, use_handshake=True)
-        return self.send_teleop_command(Command.home, use_handshake=True)
+        logger.info("🎬 Preparing for episode: pausing...")
+        return self.send_teleop_command(Command.pause, use_handshake=True)
 
     def finish_episode_transition(self) -> tuple[bool, str]:
         """Reset coordinates and resume teleop for a new episode.

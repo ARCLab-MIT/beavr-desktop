@@ -1,5 +1,5 @@
 import streamlit as st
-from beavr_configs.teleop.protocol import DEFAULT_TELEOP_HOST
+from beavr_configs.teleop.defaults import DEFAULT_TELEOP_HOST
 
 
 def render_input_config():

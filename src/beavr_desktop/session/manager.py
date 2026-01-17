@@ -205,7 +205,9 @@ class ProcessManager:
         )
 
         # Build component configurations so we can inspect ports
-        session.load(discovery=discovery)
+        from beavr_teleop.teleop.configs.factory.config_factory import build_session_components
+
+        session.components = build_session_components(session, discovery=discovery)
         self._teleop_session = session
 
         import json

@@ -146,18 +146,16 @@ def render_recording_view(orchestrator, status):
                 st.rerun()
             else:
                 st.session_state["countdown_active"] = False
+                orchestrator.finish_episode_transition()
                 if st.session_state.get("pending_start_recording", False):
                     st.session_state["pending_start_recording"] = False
-                    orchestrator.finish_episode_transition()
-                    success, msg = orchestrator.start_recording()
-                    if not success:
-                        st.error(msg)
+                    success, msg = orchestrator.resume_recording()  # Already started paused
                 elif st.session_state.get("pending_resume", False):
                     st.session_state["pending_resume"] = False
-                    orchestrator.finish_episode_transition()
                     success, msg = orchestrator.resume_recording()
-                    if not success:
-                        st.error(f"Failed to resume: {msg}")
+
+                if not success:
+                    st.error(f"Failed to resume: {msg}")
                 st.rerun()
 
         # Episode Controls
@@ -171,13 +169,17 @@ def render_recording_view(orchestrator, status):
                     "🎬 Start Recording", use_container_width=True, type="primary", key="rec_start_btn"
                 ):
                     orchestrator.prepare_for_episode()
-                    st.session_state.update(
-                        {
-                            "countdown_active": True,
-                            "countdown_remaining": countdown_val,
-                            "pending_start_recording": True,
-                        }
-                    )
+                    success, msg = orchestrator.start_recording(paused=True)
+                    if success:
+                        st.session_state.update(
+                            {
+                                "countdown_active": True,
+                                "countdown_remaining": countdown_val,
+                                "pending_start_recording": True,
+                            }
+                        )
+                    else:
+                        st.error(f"Failed to start recording: {msg}")
                     st.rerun()
             elif ep_state == "paused":
                 if st.button("▶️ Resume", use_container_width=True, key="rec_resume_btn"):
