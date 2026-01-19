@@ -11,6 +11,7 @@ def render_input_config():
     teleop_host = st.text_input(
         "Teleop Host",
         value=DEFAULT_TELEOP_HOST,
-        help="IP address of this machine (for VR connection)",
+        help=f"Auto-detected: {DEFAULT_TELEOP_HOST}. Override if needed for VR headset connection.",
     )
+    st.caption(f"🔍 Auto-detected IP: `{DEFAULT_TELEOP_HOST}`")
     return teleop_host
