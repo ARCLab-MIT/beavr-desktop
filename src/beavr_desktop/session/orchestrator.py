@@ -151,7 +151,10 @@ class SessionOrchestrator:
         Returns:
             Tuple of (success, message)
         """
+        import os
         import subprocess
+
+        from beavr_configs.network import get_local_ipv4
 
         try:
             # 1. Check if container is already running
@@ -178,8 +181,14 @@ class SessionOrchestrator:
             if not compose_path.exists():
                 return False, f"Could not find LiveKit compose file at {compose_path}"
 
+            # Auto-detect local IP for LiveKit to advertise to remote clients
+            local_ip = get_local_ipv4()
+            env = os.environ.copy()
+            env["LIVEKIT_NODE_IP"] = local_ip
+            logger.info(f"🌐 LiveKit will advertise IP: {local_ip}")
+
             start_cmd = ["docker", "compose", "-f", str(compose_path), "up", "-d"]
-            subprocess.run(start_cmd, check=True, capture_output=True)
+            subprocess.run(start_cmd, check=True, capture_output=True, env=env)
 
             logger.info("✅ LiveKit server started successfully")
             return True, "LiveKit server started"
