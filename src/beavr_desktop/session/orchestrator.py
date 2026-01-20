@@ -4,14 +4,15 @@ from dataclasses import dataclass, field
 from enum import Enum
 
 import zmq
-from beavr_configs.core.enums import Command, HandSide
+from beavr_configs.core.enums import Command, ComponentType, HandSide
 from beavr_configs.desktop.defaults import DEFAULT_DESKTOP_HOST
 from beavr_configs.desktop.schemas import SessionConfig
+from beavr_configs.network.discovery import SimDiscovery
 from beavr_configs.sim.protocol import DiscoveryCommand, SceneId, SimSettingsCommand
 from beavr_configs.sim.schemas import SimResponse, SimServerConfig
 from beavr_configs.teleop import HandshakeCommand, TeleopPorts
-from beavr_configs.teleop.schemas import ComponentType, PortName, TeleopClientConfig
-from beavr_network.network.utils import wait_for_server_ready
+from beavr_configs.teleop.schemas import PortName, TeleopClientConfig
+from beavr_network.network.utils import fetch_discovery_info, wait_for_server_ready
 
 from .manager import ProcessManager
 
@@ -304,11 +305,23 @@ class SessionOrchestrator:
                 self._error_message = "Sim server failed to become ready"
                 return False, self._error_message
 
+            discovery = None
+            if teleop_config.sim_env:
+                logger.info("🔍 Fetching simulation discovery info...")
+                discovery_raw = fetch_discovery_info(
+                    host=DEFAULT_DESKTOP_HOST,
+                    port=sim_config.discovery_port,
+                    command=DiscoveryCommand.GET_DISCOVERY,
+                )
+                discovery = SimDiscovery.from_json(discovery_raw)
+                logger.debug(f"✅ Discovery info: {discovery}")
+
             self._state = SessionState.STARTING_TELEOP
             success, msg = self._pm.start_teleop(
                 robot_names=robot_names,
                 laterality=laterality_str,
                 config=teleop_config,
+                discovery=discovery,
             )
             if not success:
                 self._pm.stop("sim")
@@ -333,9 +346,8 @@ class SessionOrchestrator:
 
             # Step 5: If recording is enabled, pause and home teleop until user clicks Start Recording
             if sim_config.enable_recording:
-                logger.info("📼 Recording enabled - pausing and homing robot...")
+                logger.info("📼 Recording enabled - pausing robot...")
                 self.send_teleop_command(Command.pause, use_handshake=True)
-                self.send_teleop_command(Command.home, use_handshake=True)
 
             self._state = SessionState.RUNNING
             self._settings_client = SimSettingsClient(
@@ -399,11 +411,13 @@ class SessionOrchestrator:
             return False, res.error
         return True, f"Redoing episode {res.data.get('episode_id')}"
 
-    def start_recording(self) -> tuple[bool, str]:
+    def start_recording(self, paused: bool = False) -> tuple[bool, str]:
         """Start recording session in simulation."""
         if not self._settings_client:
             return False, "Session not running"
-        res = self._settings_client.send_command(SimSettingsCommand.START_RECORDING)
+        res = self._settings_client.send_command(
+            SimSettingsCommand.START_RECORDING, payload={"paused": paused}
+        )
         if res.error:
             return False, res.error
         return True, f"Recording started (episode {res.data.get('episode_id')})"
@@ -561,20 +575,22 @@ class SessionOrchestrator:
         return res.data
 
     def prepare_for_episode(self) -> tuple[bool, str]:
-        """Pause robot and move to home pose in preparation for a new episode.
+        """Pause robot in preparation for a new episode.
 
         This should be called at the start of a transition (e.g., when the countdown begins).
+        Homing is not needed here because task.reset() handles initial positioning.
         """
-        logger.info("🎬 Preparing for episode: pausing and homing...")
-        self.send_teleop_command(Command.pause, use_handshake=True)
-        return self.send_teleop_command(Command.home, use_handshake=True)
+        logger.info("🎬 Preparing for episode: pausing...")
+        return self.send_teleop_command(Command.pause, use_handshake=True)
 
     def finish_episode_transition(self) -> tuple[bool, str]:
         """Reset coordinates and resume teleop for a new episode.
 
         This should be called after the transition/countdown is complete.
         """
-        logger.info("🎬 Finishing episode transition: resetting and resuming...")
+
+        logger.info("Finishing episode transition: resetting and resuming...")
+
         self.send_teleop_command(Command.reset, use_handshake=True)
         return self.send_teleop_command(Command.resume, use_handshake=True)
 
@@ -688,13 +704,13 @@ class SessionOrchestrator:
             operator_configs = [
                 c
                 for c in session.components
-                if ComponentType.OPERATOR in c.type.lower() and hasattr(c, PortName.HANDSHAKE)
+                if ComponentType.operator in c.type.lower() and hasattr(c, PortName.HANDSHAKE)
             ]
             # Interfaces
             interface_configs = [
                 c
                 for c in session.components
-                if ComponentType.INTERFACE in c.type.lower() and hasattr(c, PortName.HANDSHAKE)
+                if ComponentType.interface in c.type.lower() and hasattr(c, PortName.HANDSHAKE)
             ]
 
             coordinator = HandshakeCoordinator.get_instance()

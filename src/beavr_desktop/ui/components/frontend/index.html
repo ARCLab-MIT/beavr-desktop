@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+    <meta charset="UTF-8">
+    <style>
+        .kb-container {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%);
+            border-radius: 12px;
+            padding: 16px;
+            text-align: center;
+            user-select: none;
+            outline: none;
+            min-height: 220px;
+        }
+
+        .kb-container:focus {
+            box-shadow: 0 0 0 3px rgba(66, 153, 225, 0.6);
+        }
+
+        .kb-title {
+            color: #a0aec0;
+            font-size: 14px;
+            margin-bottom: 12px;
+        }
+
+        .kb-row {
+            display: flex;
+            justify-content: center;
+            gap: 8px;
+            margin: 8px 0;
+        }
+
+        .kb-key {
+            width: 56px;
+            height: 56px;
+            background: linear-gradient(180deg, #2d3748 0%, #1a202c 100%);
+            border: 2px solid #4a5568;
+            border-radius: 8px;
+            color: #e2e8f0;
+            font-size: 20px;
+            font-weight: bold;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            transition: all 0.1s ease;
+        }
+
+        .kb-key:hover {
+            background: linear-gradient(180deg, #4a5568 0%, #2d3748 100%);
+            border-color: #718096;
+        }
+
+        .kb-key.pressed {
+            background: linear-gradient(180deg, #3182ce 0%, #2c5282 100%);
+            border-color: #63b3ed;
+            transform: translateY(2px);
+            box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.3);
+        }
+
+        .kb-key-label {
+            font-size: 10px;
+            color: #718096;
+            margin-top: 2px;
+        }
+
+        .kb-key-wide {
+            width: 160px;
+        }
+
+        .kb-status {
+            margin-top: 12px;
+            padding: 8px 16px;
+            border-radius: 20px;
+            display: inline-block;
+            font-size: 12px;
+            font-weight: 500;
+        }
+
+        .kb-status.active {
+            background: rgba(72, 187, 120, 0.2);
+            color: #68d391;
+        }
+
+        .kb-status.paused {
+            background: rgba(237, 137, 54, 0.2);
+            color: #ed8936;
+        }
+
+        .kb-hint {
+            color: #718096;
+            font-size: 11px;
+            margin-top: 8px;
+        }
+    </style>
+</head>
+
+<body style="margin: 0; padding: 0;">
+    <div class="kb-container" id="kb-root" tabindex="0" onclick="this.focus()">
+        <div class="kb-title">🎮 Keyboard Control (Click to focus)</div>
+
+        <!-- Row 1: W -->
+        <div class="kb-row">
+            <div class="kb-key" id="key-w" data-key="w">
+                W
+                <span class="kb-key-label">↑</span>
+            </div>
+        </div>
+
+        <!-- Row 2: Q A D E -->
+        <div class="kb-row">
+            <div class="kb-key" id="key-q" data-key="q">
+                Q
+                <span class="kb-key-label">↺</span>
+            </div>
+            <div class="kb-key" id="key-a" data-key="a">
+                A
+                <span class="kb-key-label">←</span>
+            </div>
+            <div class="kb-key" id="key-s" data-key="s">
+                S
+                <span class="kb-key-label">↓</span>
+            </div>
+            <div class="kb-key" id="key-d" data-key="d">
+                D
+                <span class="kb-key-label">→</span>
+            </div>
+            <div class="kb-key" id="key-e" data-key="e">
+                E
+                <span class="kb-key-label">↻</span>
+            </div>
+        </div>
+
+        <!-- Row 3: SPACE -->
+        <div class="kb-row">
+            <div class="kb-key kb-key-wide" id="key-space" data-key=" ">
+                SPACE
+                <span class="kb-key-label">Stop</span>
+            </div>
+        </div>
+
+        <div class="kb-status active" id="kb-status">⏵ ACTIVE</div>
+        <div class="kb-hint">Press ESC to pause | Arrow keys also work</div>
+    </div>
+
+    <script>
+        (function () {
+            // Configuration
+            const BRIDGE_URL = 'http://localhost:8090/update';
+
+            // Find the container
+            const container = document.getElementById('kb-root');
+            const statusEl = document.getElementById('kb-status');
+
+            // Track pressed keys
+            const pressedKeys = new Set();
+            let isPaused = false;
+
+            // Key mapping: keyboard key -> data-key attribute
+            const keyMap = {
+                'w': 'w', 'W': 'w',
+                'a': 'a', 'A': 'a',
+                's': 's', 'S': 's',
+                'd': 'd', 'D': 'd',
+                'q': 'q', 'Q': 'q',
+                'e': 'e', 'E': 'e',
+                ' ': ' ',
+                'ArrowUp': 'w',
+                'ArrowDown': 's',
+                'ArrowLeft': 'a',
+                'ArrowRight': 'd',
+            };
+
+            // Update visual state
+            function updateKeyVisual(key, pressed) {
+                const el = document.querySelector(`[data-key="${key}"]`);
+                if (el) {
+                    if (pressed) {
+                        el.classList.add('pressed');
+                    } else {
+                        el.classList.remove('pressed');
+                    }
+                }
+            }
+
+            function updateStatus(paused) {
+                if (paused) {
+                    statusEl.textContent = '⏸ PAUSED';
+                    statusEl.className = 'kb-status paused';
+                } else {
+                    statusEl.textContent = '⏵ ACTIVE';
+                    statusEl.className = 'kb-status active';
+                }
+            }
+
+            // Send state to Bridge via fetch
+            function sendState(event = 'keystate') {
+                const keyCodes = Array.from(pressedKeys).map(k => k.charCodeAt(0));
+
+                fetch(BRIDGE_URL, {
+                    method: 'POST',
+                    mode: 'cors',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({
+                        pressed_keys: keyCodes,
+                        is_paused: isPaused,
+                        event: event
+                    })
+                }).catch(err => console.error("🎹 Bridge error:", err));
+            }
+
+            // Handle key press
+            container.addEventListener('keydown', (e) => {
+                // Handle ESC for pause toggle
+                if (e.key === 'Escape') {
+                    isPaused = !isPaused;
+                    updateStatus(isPaused);
+                    sendState('pause_toggle');
+                    e.preventDefault();
+                    return;
+                }
+
+                const mappedKey = keyMap[e.key];
+                if (mappedKey && !pressedKeys.has(mappedKey)) {
+                    pressedKeys.add(mappedKey);
+                    updateKeyVisual(mappedKey, true);
+                    sendState();
+                }
+                e.preventDefault();
+            });
+
+            // Handle key release
+            container.addEventListener('keyup', (e) => {
+                const mappedKey = keyMap[e.key];
+                if (mappedKey) {
+                    pressedKeys.delete(mappedKey);
+                    updateKeyVisual(mappedKey, false);
+                    sendState();
+                }
+                e.preventDefault();
+            });
+
+            // Handle click on keys
+            document.querySelectorAll('.kb-key').forEach(keyEl => {
+                keyEl.addEventListener('mousedown', (e) => {
+                    const key = keyEl.dataset.key;
+                    pressedKeys.add(key);
+                    updateKeyVisual(key, true);
+                    sendState();
+                    e.preventDefault();
+                });
+
+                const handleMouseUp = (e) => {
+                    const key = keyEl.dataset.key;
+                    if (pressedKeys.has(key)) {
+                        pressedKeys.delete(key);
+                        updateKeyVisual(key, false);
+                        sendState();
+                    }
+                    e.preventDefault();
+                };
+
+                keyEl.addEventListener('mouseup', handleMouseUp);
+                keyEl.addEventListener('mouseleave', handleMouseUp);
+            });
+
+            // Clear all keys when container loses focus
+            container.addEventListener('blur', () => {
+                pressedKeys.clear();
+                document.querySelectorAll('.kb-key').forEach(el => {
+                    el.classList.remove('pressed');
+                });
+                sendState();
+            });
+
+            console.log("🎹 HTTP Keyboard Bridge Client Initialized");
+        })();
+    </script>
+</body>
+
+</html>

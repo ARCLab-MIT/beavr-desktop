@@ -1,0 +1,265 @@
+import logging
+import time
+
+import streamlit as st
+from beavr_configs.sim.schemas import RuleInfoKey
+
+from beavr_desktop.session.orchestrator import SessionState
+from beavr_desktop.ui.components.keyboard_panel import get_broadcaster_from_session, render_keyboard_panel
+
+logger = logging.getLogger(__name__)
+
+
+def render_recording_view(orchestrator, status):
+    """Render the full recording view with episode controls."""
+    if status.state == SessionState.RUNNING and st.session_state.get("recording_session_active"):
+        st.divider()
+        st.header("📺 Recording View")
+
+        task_status = orchestrator.get_task_status()
+        episode_status = orchestrator.get_episode_status()
+
+        ep_state = episode_status.get("state", "unknown") if "error" not in episode_status else "idle"
+        ep_id = episode_status.get("episode_id", 0) if "error" not in episode_status else 0
+        frame_count = episode_status.get("frame_count", 0) if "error" not in episode_status else 0
+
+        # Task Monitoring
+        if "error" not in task_status:
+            t_col1, t_col2, t_col3, t_col4 = st.columns(4)
+            reward = task_status.get("reward", 0.0)
+            terminated = task_status.get("terminated", False)
+            info = task_status.get("info", {})
+
+            with t_col1:
+                st.metric("Reward", f"{reward:.2f}")
+
+            with t_col2:
+                if terminated:
+                    if info.get(RuleInfoKey.IS_SUCCESS.value):
+                        st.success("✅ SUCCESS")
+                    else:
+                        st.error("❌ FAILED")
+                else:
+                    st.info("RUNNING")
+
+            with t_col3:
+                dist = info.get(RuleInfoKey.DISTANCE.value)
+                if dist is not None:
+                    st.metric("Distance to Goal", f"{dist:.3f}m")
+
+            with t_col4:
+                recorded_count = max(0, ep_id - 1)
+                max_ep = episode_status.get("max_episodes")
+                st.metric("Recorded", f"{recorded_count} / {max_ep}" if max_ep else str(recorded_count))
+
+        # Status Badge
+        badge_class = (
+            "badge-recording"
+            if ep_state == "recording"
+            else "badge-paused"
+            if ep_state == "paused"
+            else "badge-idle"
+        )
+        badge_text = ep_state.upper()
+        st.markdown(
+            f'<span class="recording-status-badge {badge_class}">{"🔴 " if ep_state == "recording" else "⏸️ " if ep_state == "paused" else "⚫ "}{badge_text}</span>',
+            unsafe_allow_html=True,
+        )
+
+        if ep_state != "idle":
+            recorded_count = max(0, ep_id - 1)
+            max_ep = episode_status.get("max_episodes")
+            ep_info = f"Episode {ep_id}" + (f" of {max_ep}" if max_ep else "")
+            st.caption(f"{ep_info} • {frame_count} frames • {recorded_count} recorded so far")
+
+        # Auto-transition Logic
+        auto_next_episode = st.session_state.get("auto_next_episode", True)
+        if "error" not in task_status:
+            task_ep_id = task_status.get("episode_id")
+            if task_ep_id is not None and int(task_ep_id) == int(ep_id):
+                terminated = task_status.get("terminated", False)
+                is_success = task_status.get("info", {}).get(RuleInfoKey.IS_SUCCESS.value, False)
+                last_triggered = st.session_state.get("last_auto_transition_ep", -1)
+
+                if (
+                    (terminated or task_status.get("truncated", False))
+                    and auto_next_episode
+                    and ep_state == "recording"
+                    and int(ep_id) != last_triggered
+                ):
+                    st.session_state["last_auto_transition_ep"] = int(ep_id)
+                    msg = (
+                        "✅ Task Success! Transitioning..."
+                        if is_success
+                        else "⏱️ Episode Terminated. Transitioning..."
+                    )
+                    st.toast(msg)
+
+                    countdown_val = st.session_state.get("countdown_break", 3)
+                    orchestrator.prepare_for_episode()
+                    orchestrator.pause_recording()
+                    success, msg = orchestrator.next_episode(paused=True)
+                    if success:
+                        st.session_state["countdown_active"] = True
+                        st.session_state["countdown_remaining"] = countdown_val
+                        st.session_state["pending_resume"] = True
+                    else:
+                        st.error(f"❌ Failed to transition: {msg}")
+                    st.rerun()
+
+        # Stream
+        stream_url = "http://localhost:8080"
+        res = st.session_state.get("stream_resolution", (1280, 720))
+        aspect_ratio = res[1] / res[0] if res[0] > 0 else 0.5625
+        stream_height = int(min(800, 1200) * aspect_ratio) + 50
+        st.components.v1.iframe(stream_url, height=stream_height, scrolling=False)
+
+        if st.session_state.get("session_mobile_robot"):
+            broadcaster = get_broadcaster_from_session()
+            render_keyboard_panel(broadcaster=broadcaster, key="recording_keyboard_panel")
+
+        st.divider()
+
+        # Countdown Handling
+        if st.session_state.get("countdown_active", False):
+            remaining = st.session_state.get("countdown_remaining", 0)
+            if remaining > 0:
+                st.markdown(
+                    f'<div class="countdown-container"><div class="countdown-text">Starting in {remaining}...</div></div>',
+                    unsafe_allow_html=True,
+                )
+                if st.button("⏹️ Cancel & Stop Recording", use_container_width=True, type="secondary"):
+                    st.session_state["countdown_active"] = False
+                    st.session_state["pending_start_recording"] = False
+                    st.session_state["pending_resume"] = False
+                    with st.spinner("Finalizing dataset..."):
+                        success, msg = orchestrator.stop_recording()
+                    if success:
+                        st.success("Recording stopped cleanly")
+                        if st.session_state.get("push_to_hub_enabled"):
+                            st.session_state["show_push_dialog"] = True
+                    else:
+                        st.error(msg)
+                    st.rerun()
+                time.sleep(1)
+                st.session_state["countdown_remaining"] = remaining - 1
+                st.rerun()
+            else:
+                st.session_state["countdown_active"] = False
+                orchestrator.finish_episode_transition()
+                if st.session_state.get("pending_start_recording", False):
+                    st.session_state["pending_start_recording"] = False
+                    success, msg = orchestrator.resume_recording()  # Already started paused
+                elif st.session_state.get("pending_resume", False):
+                    st.session_state["pending_resume"] = False
+                    success, msg = orchestrator.resume_recording()
+
+                if not success:
+                    st.error(f"Failed to resume: {msg}")
+                st.rerun()
+
+        # Episode Controls
+        st.subheader("🎬 Episode Controls")
+        rec_col1, rec_col2, rec_col3, rec_col4 = st.columns(4)
+        countdown_val = st.session_state.get("countdown_break", 3)
+
+        with rec_col1:
+            if ep_state == "idle":
+                if st.button(
+                    "🎬 Start Recording", use_container_width=True, type="primary", key="rec_start_btn"
+                ):
+                    orchestrator.prepare_for_episode()
+                    success, msg = orchestrator.start_recording(paused=True)
+                    if success:
+                        st.session_state.update(
+                            {
+                                "countdown_active": True,
+                                "countdown_remaining": countdown_val,
+                                "pending_start_recording": True,
+                            }
+                        )
+                    else:
+                        st.error(f"Failed to start recording: {msg}")
+                    st.rerun()
+            elif ep_state == "paused":
+                if st.button("▶️ Resume", use_container_width=True, key="rec_resume_btn"):
+                    success, msg = orchestrator.resume_recording()
+                    if success:
+                        st.toast(msg)
+                    else:
+                        st.error(msg)
+                    st.rerun()
+            else:
+                if st.button("⏸️ Pause", use_container_width=True, key="rec_pause_btn"):
+                    success, msg = orchestrator.pause_recording()
+                    if success:
+                        st.toast(msg)
+                    else:
+                        st.error(msg)
+                    st.rerun()
+
+        with rec_col2:
+            if st.button(
+                "✅ Next Episode", use_container_width=True, disabled=(ep_state == "idle"), key="rec_next_btn"
+            ):
+                orchestrator.prepare_for_episode()
+                orchestrator.pause_recording()
+                success, msg = orchestrator.next_episode(paused=True)
+                if success:
+                    st.session_state.update(
+                        {
+                            "countdown_active": True,
+                            "countdown_remaining": countdown_val,
+                            "pending_resume": True,
+                        }
+                    )
+                else:
+                    st.error(msg)
+                    orchestrator.resume_recording()
+                st.rerun()
+
+        with rec_col3:
+            if st.button(
+                "🔄 Redo Episode", use_container_width=True, disabled=(ep_state == "idle"), key="rec_redo_btn"
+            ):
+                orchestrator.prepare_for_episode()
+                orchestrator.pause_recording()
+                success, msg = orchestrator.redo_episode(paused=True)
+                if success:
+                    st.session_state.update(
+                        {
+                            "countdown_active": True,
+                            "countdown_remaining": countdown_val,
+                            "pending_resume": True,
+                        }
+                    )
+                else:
+                    st.error(msg)
+                    orchestrator.resume_recording()
+                st.rerun()
+
+        with rec_col4:
+            if st.button(
+                "⏹️ Stop Recording",
+                use_container_width=True,
+                disabled=(ep_state == "idle"),
+                key="rec_stop_btn",
+            ):
+                with st.spinner("Finalizing dataset..."):
+                    success, msg = orchestrator.stop_recording()
+                if success:
+                    st.success(msg)
+                    if st.session_state.get("push_to_hub_enabled"):
+                        st.session_state["show_push_dialog"] = True
+                else:
+                    st.error(msg)
+                st.rerun()
+
+        # Auto-refresh
+        if (
+            ep_state == "recording"
+            and not st.session_state.get("countdown_active", False)
+            and not st.session_state.get("show_push_dialog", False)
+        ):
+            time.sleep(2)
+            st.rerun()

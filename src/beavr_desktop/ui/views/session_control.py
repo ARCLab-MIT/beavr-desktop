@@ -1,0 +1,141 @@
+import streamlit as st
+from beavr_configs.sim.schemas import SimServerConfig
+from beavr_configs.teleop import check_vr_connection
+from beavr_configs.teleop.schemas import TeleopClientConfig
+
+from beavr_desktop.session.orchestrator import SessionState
+from beavr_desktop.ui.components.keyboard_panel import (
+    cleanup_broadcaster_in_session,
+    init_broadcaster_in_session,
+)
+
+
+def render_session_control(orchestrator, status, config_data):
+    """Render session start/stop controls."""
+    st.header("🚀 Session Control")
+
+    status_colors = {
+        SessionState.IDLE: "gray",
+        SessionState.STARTING_SIM: "orange",
+        SessionState.WAITING_FOR_SIM: "orange",
+        SessionState.STARTING_TELEOP: "orange",
+        SessionState.RUNNING: "green",
+        SessionState.STOPPING: "orange",
+        SessionState.ERROR: "red",
+    }
+
+    color = status_colors.get(status.state, "gray")
+    st.markdown(f":{color}[Status: {status.message}]")
+
+    start_disabled = status.state not in (SessionState.IDLE, SessionState.ERROR)
+
+    # VR Check
+    arm_input = config_data["arm_input"]
+    hand_input = config_data["hand_input"]
+    arm_yaml_default = config_data["arm_yaml_default"]
+    selected_hand = config_data["selected_hand"]
+    hand_yaml_default = config_data["hand_yaml_default"]
+    teleop_host = config_data["teleop_host"]
+    robot_names_for_session = config_data["robot_names"]
+
+    needs_vr = arm_input in ["Use YAML Default", "VR Headset"] and "VR" in arm_yaml_default
+    needs_vr = needs_vr or (
+        hand_input in ["Use YAML Default", "VR Headset"] and selected_hand and "VR" in hand_yaml_default
+    )
+
+    if needs_vr and not start_disabled:
+        vr_connected = check_vr_connection(host=teleop_host)
+        if vr_connected:
+            st.markdown(":green[**VR Connected**]")
+        else:
+            st.markdown(":red[**VR Not Connected**] (Waiting for headset...)")
+            start_disabled = True
+            if st.button("Check Connection", key="check_vr"):
+                st.rerun()
+
+    button_col1, button_col2 = st.columns(2)
+
+    with button_col1:
+        if st.button(
+            "Start Session",
+            disabled=start_disabled,
+            use_container_width=True,
+            type="primary",
+        ):
+            if robot_names_for_session:
+                with st.spinner("Starting session..."):
+                    teleop_config = TeleopClientConfig(
+                        host_address=teleop_host,
+                        robot_interface=True,
+                        input_device="vr",
+                    )
+
+                    s_cfg = config_data["streaming"]
+                    r_cfg = config_data["recording"]
+                    h_cfg = config_data["hub"]
+
+                    sim_config = SimServerConfig(
+                        physics_rate=s_cfg["physics_rate"],
+                        use_viewer=s_cfg["use_viewer"],
+                        enable_streaming=s_cfg["enable_streaming"],
+                        stream_camera=s_cfg["stream_camera"],
+                        stream_resolution=s_cfg["stream_resolution"],
+                        stream_fps=s_cfg["stream_fps"],
+                        stream_bitrate=s_cfg["stream_bitrate"],
+                        enable_recording=r_cfg["enable_recording"],
+                        dataset_dir=r_cfg["dataset_dir"]
+                        if r_cfg["enable_recording"] and not r_cfg["resume_recording"]
+                        else None,
+                        resume_dataset=r_cfg["resume_dataset_path"]
+                        if r_cfg["enable_recording"] and r_cfg["resume_recording"]
+                        else None,
+                        repo_id=(
+                            r_cfg["resume_repo_id"]
+                            if r_cfg["resume_source"] == "HF Hub"
+                            else h_cfg["hf_repo_id"]
+                        )
+                        if r_cfg["enable_recording"]
+                        else None,
+                        max_episodes=r_cfg["max_episodes"]
+                        if r_cfg["enable_recording"] and r_cfg["max_episodes"] > 0
+                        else None,
+                    )
+
+                    success, msg = orchestrator.start_session(
+                        robot_names=robot_names_for_session,
+                        scene=config_data["selected_scene"],
+                        laterality=config_data["selected_laterality"],
+                        sim_config=sim_config,
+                        teleop_config=teleop_config,
+                    )
+                    if success:
+                        st.success(msg)
+                        st.session_state["recording_session_active"] = r_cfg["enable_recording"]
+                        st.session_state["stream_resolution"] = s_cfg["stream_resolution"]
+                        st.session_state["session_mobile_robot"] = config_data["selected_mobile"]
+                        if config_data["selected_mobile"]:
+                            init_broadcaster_in_session()
+                    else:
+                        st.error(msg)
+                st.rerun()
+            else:
+                st.error("Please select at least one robot (arm or hand)")
+
+    with button_col2:
+        stop_disabled = status.state not in (SessionState.RUNNING, SessionState.ERROR)
+        if st.button(
+            "Stop Session",
+            disabled=stop_disabled,
+            use_container_width=True,
+        ):
+            with st.spinner("Stopping session..."):
+                success, msg = orchestrator.stop_session()
+                if success:
+                    st.success(msg)
+                    st.session_state["recording_session_active"] = False
+                    st.session_state["show_push_dialog"] = False
+                    st.session_state["session_mobile_robot"] = None
+                    cleanup_broadcaster_in_session()
+                else:
+                    st.error(msg)
+            st.rerun()
