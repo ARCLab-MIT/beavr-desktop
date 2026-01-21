@@ -1,13 +1,38 @@
 import streamlit as st
+from beavr_configs.robots import get_robot_adapter_type
 from beavr_configs.sim.schemas import SimServerConfig
 from beavr_configs.teleop import check_vr_connection
 from beavr_configs.teleop.schemas import TeleopClientConfig
+from beavr_teleop.teleop.configs.registry import has_hardware_adapter
 
 from beavr_desktop.session.orchestrator import SessionState
 from beavr_desktop.ui.components.keyboard_panel import (
     cleanup_broadcaster_in_session,
     init_broadcaster_in_session,
 )
+
+
+def get_unsupported_hardware_robots(robot_names: list[str]) -> list[tuple[str, str]]:
+    """Check which robots lack hardware adapter support.
+
+    Dynamically checks against the registered adapters in beavr-teleop.
+
+    Args:
+        robot_names: List of robot config names to check
+
+    Returns:
+        List of (robot_name, reason) tuples for unsupported robots
+    """
+    unsupported = []
+    for name in robot_names:
+        adapter_type = get_robot_adapter_type(name)
+        if adapter_type is None:
+            unsupported.append((name, "No adapter configured"))
+        elif adapter_type in ("sim", "default"):
+            unsupported.append((name, "Only supports simulation mode"))
+        elif not has_hardware_adapter(adapter_type):
+            unsupported.append((name, f"No hardware adapter for '{adapter_type}'"))
+    return unsupported
 
 
 def render_session_control(orchestrator, status, config_data):
@@ -63,43 +88,62 @@ def render_session_control(orchestrator, status, config_data):
             type="primary",
         ):
             if robot_names_for_session:
+                hardware_mode = config_data.get("hardware_mode", False)
+
+                # Validate hardware support before starting
+                if hardware_mode:
+                    unsupported = get_unsupported_hardware_robots(robot_names_for_session)
+                    if unsupported:
+                        for robot_name, reason in unsupported:
+                            st.toast(f"🚫 {robot_name}: {reason}", icon="⚠️")
+                        st.error(
+                            f"Hardware mode not supported for: {', '.join(r[0] for r in unsupported)}. "
+                            "These robots only have simulation adapters."
+                        )
+                        st.stop()
+
                 with st.spinner("Starting session..."):
                     teleop_config = TeleopClientConfig(
                         host_address=teleop_host,
                         robot_interface=True,
                         input_device="vr",
+                        sim_env=not hardware_mode,
                     )
 
-                    s_cfg = config_data["streaming"]
-                    r_cfg = config_data["recording"]
-                    h_cfg = config_data["hub"]
+                    # Build sim_config only for simulation mode
+                    if not hardware_mode:
+                        s_cfg = config_data["streaming"]
+                        r_cfg = config_data["recording"]
+                        h_cfg = config_data["hub"]
 
-                    sim_config = SimServerConfig(
-                        physics_rate=s_cfg["physics_rate"],
-                        use_viewer=s_cfg["use_viewer"],
-                        enable_streaming=s_cfg["enable_streaming"],
-                        stream_camera=s_cfg["stream_camera"],
-                        stream_resolution=s_cfg["stream_resolution"],
-                        stream_fps=s_cfg["stream_fps"],
-                        stream_bitrate=s_cfg["stream_bitrate"],
-                        enable_recording=r_cfg["enable_recording"],
-                        dataset_dir=r_cfg["dataset_dir"]
-                        if r_cfg["enable_recording"] and not r_cfg["resume_recording"]
-                        else None,
-                        resume_dataset=r_cfg["resume_dataset_path"]
-                        if r_cfg["enable_recording"] and r_cfg["resume_recording"]
-                        else None,
-                        repo_id=(
-                            r_cfg["resume_repo_id"]
-                            if r_cfg["resume_source"] == "HF Hub"
-                            else h_cfg["hf_repo_id"]
+                        sim_config = SimServerConfig(
+                            physics_rate=s_cfg["physics_rate"],
+                            use_viewer=s_cfg["use_viewer"],
+                            enable_streaming=s_cfg["enable_streaming"],
+                            stream_camera=s_cfg["stream_camera"],
+                            stream_resolution=s_cfg["stream_resolution"],
+                            stream_fps=s_cfg["stream_fps"],
+                            stream_bitrate=s_cfg["stream_bitrate"],
+                            enable_recording=r_cfg["enable_recording"],
+                            dataset_dir=r_cfg["dataset_dir"]
+                            if r_cfg["enable_recording"] and not r_cfg["resume_recording"]
+                            else None,
+                            resume_dataset=r_cfg["resume_dataset_path"]
+                            if r_cfg["enable_recording"] and r_cfg["resume_recording"]
+                            else None,
+                            repo_id=(
+                                r_cfg["resume_repo_id"]
+                                if r_cfg["resume_source"] == "HF Hub"
+                                else h_cfg["hf_repo_id"]
+                            )
+                            if r_cfg["enable_recording"]
+                            else None,
+                            max_episodes=r_cfg["max_episodes"]
+                            if r_cfg["enable_recording"] and r_cfg["max_episodes"] > 0
+                            else None,
                         )
-                        if r_cfg["enable_recording"]
-                        else None,
-                        max_episodes=r_cfg["max_episodes"]
-                        if r_cfg["enable_recording"] and r_cfg["max_episodes"] > 0
-                        else None,
-                    )
+                    else:
+                        sim_config = None
 
                     success, msg = orchestrator.start_session(
                         robot_names=robot_names_for_session,
@@ -110,9 +154,32 @@ def render_session_control(orchestrator, status, config_data):
                     )
                     if success:
                         st.success(msg)
-                        st.session_state["recording_session_active"] = r_cfg["enable_recording"]
-                        st.session_state["stream_resolution"] = s_cfg["stream_resolution"]
+                        # Recording and streaming only available in simulation mode
+                        if not hardware_mode:
+                            r_cfg = config_data["recording"]
+                            s_cfg = config_data["streaming"]
+                            st.session_state["recording_session_active"] = r_cfg["enable_recording"]
+                            st.session_state["stream_resolution"] = s_cfg["stream_resolution"]
+                        else:
+                            st.session_state["recording_session_active"] = False
+                            # Start hardware camera streaming if enabled
+                            s_cfg = config_data["streaming"]
+                            if s_cfg["enable_streaming"]:
+                                camera_ok, camera_msg = orchestrator.start_hardware_camera_streaming(
+                                    camera_device=s_cfg.get("camera_device", 0),
+                                    resolution=s_cfg["stream_resolution"],
+                                    fps=s_cfg["stream_fps"],
+                                )
+                                if camera_ok:
+                                    st.info(f"📹 {camera_msg}")
+                                    st.session_state["stream_resolution"] = s_cfg["stream_resolution"]
+                                else:
+                                    st.warning(f"Camera streaming failed: {camera_msg}")
+                                    st.session_state["stream_resolution"] = None
+                            else:
+                                st.session_state["stream_resolution"] = None
                         st.session_state["session_mobile_robot"] = config_data["selected_mobile"]
+                        st.session_state["hardware_mode"] = hardware_mode
                         if config_data["selected_mobile"]:
                             init_broadcaster_in_session()
                     else:

@@ -145,6 +145,11 @@ class SessionOrchestrator:
         self._error_message: str | None = None
         self._settings_client: SimSettingsClient | None = None
 
+        # Hardware camera streaming (for hardware mode)
+        self._hw_camera = None
+        self._hw_stream_server = None
+        self._hw_stream_thread = None
+
     def ensure_livekit_server(self) -> tuple[bool, str]:
         """Ensure the LiveKit Docker container is running.
 
@@ -202,6 +207,135 @@ class SessionOrchestrator:
             logger.error(f"❌ {error_msg}")
             return False, error_msg
 
+    def start_hardware_camera_streaming(
+        self,
+        camera_device: int | str = 0,
+        resolution: tuple[int, int] = (640, 480),
+        fps: int = 30,
+        stream_port: int = 8765,
+    ) -> tuple[bool, str]:
+        """Start hardware camera streaming via LiveKit.
+
+        Args:
+            camera_device: Camera device index or path (default: 0)
+            resolution: (width, height) tuple
+            fps: Frames per second
+            stream_port: HTTP port for the stream viewer
+
+        Returns:
+            Tuple of (success, message)
+        """
+        import threading
+
+        try:
+            # Ensure LiveKit is running first
+            success, msg = self.ensure_livekit_server()
+            if not success:
+                return False, f"LiveKit setup failed: {msg}"
+
+            # Import camera and streaming classes
+            from beavr_network.video.livekit import LiveKitConfig, LiveKitStreamServer
+            from beavr_teleop.teleop.cameras import OpenCVCamera, OpenCVCameraConfig
+
+            # Create and connect camera
+            camera_config = OpenCVCameraConfig(
+                device=camera_device,
+                width=resolution[0],
+                height=resolution[1],
+                fps=fps,
+            )
+            self._hw_camera = OpenCVCamera(camera_config)
+            self._hw_camera.connect()
+
+            # Create a wrapper that converts BGR to RGB for LiveKit
+            class RGBCameraWrapper:
+                """Wraps OpenCVCamera to provide RGB frames for LiveKit."""
+
+                def __init__(self, camera):
+                    self._camera = camera
+                    import cv2
+                    self._cv2 = cv2
+
+                def async_read(self, timeout_ms: int = 200):
+                    frame = self._camera.async_read(timeout_ms=timeout_ms)
+                    if frame is not None:
+                        # Convert BGR to RGB
+                        return self._cv2.cvtColor(frame, self._cv2.COLOR_BGR2RGB)
+                    return None
+
+            rgb_camera = RGBCameraWrapper(self._hw_camera)
+
+            # Create LiveKit config
+            import importlib.resources
+
+            web_client_dir = importlib.resources.files("beavr_network.video.livekit.clients") / "web"
+
+            livekit_config = LiveKitConfig(
+                livekit_url="ws://localhost:7880",
+                room_name="hardware-camera",
+                identity="hardware-camera",
+                width=resolution[0],
+                height=resolution[1],
+                fps=fps,
+                bitrate=8_000_000,
+                http_port=stream_port,
+                host="0.0.0.0",
+                doc_root=str(web_client_dir),
+            )
+
+            # Create stream server
+            self._hw_stream_server = LiveKitStreamServer(rgb_camera, livekit_config)
+
+            # Start in background thread
+            import asyncio
+
+            def run_stream():
+                loop = asyncio.new_event_loop()
+                asyncio.set_event_loop(loop)
+                try:
+                    loop.run_until_complete(self._hw_stream_server.start())
+                    loop.run_forever()
+                finally:
+                    loop.close()
+
+            self._hw_stream_thread = threading.Thread(target=run_stream, daemon=True)
+            self._hw_stream_thread.start()
+
+            logger.info(f"📹 Hardware camera streaming started on port {stream_port}")
+            return True, f"Hardware camera streaming on port {stream_port}"
+
+        except ImportError as e:
+            logger.error(f"Missing dependency for camera streaming: {e}")
+            return False, f"Missing dependency: {e}"
+        except Exception as e:
+            logger.exception("Failed to start hardware camera streaming")
+            self.stop_hardware_camera_streaming()
+            return False, str(e)
+
+    def stop_hardware_camera_streaming(self) -> None:
+        """Stop hardware camera streaming."""
+        import asyncio
+
+        if self._hw_stream_server:
+            try:
+                # Stop the stream server
+                loop = asyncio.new_event_loop()
+                loop.run_until_complete(self._hw_stream_server.stop())
+                loop.close()
+            except Exception as e:
+                logger.warning(f"Error stopping stream server: {e}")
+            self._hw_stream_server = None
+
+        if self._hw_camera:
+            try:
+                self._hw_camera.disconnect()
+            except Exception as e:
+                logger.warning(f"Error disconnecting camera: {e}")
+            self._hw_camera = None
+
+        self._hw_stream_thread = None
+        logger.info("📹 Hardware camera streaming stopped")
+
     @property
     def state(self) -> SessionState:
         """Get current session state."""
@@ -235,7 +369,7 @@ class SessionOrchestrator:
     def start_session(
         self,
         robot_names: list[str],
-        scene: SceneId,
+        scene: SceneId | None,
         laterality: HandSide,
         sim_config: SimServerConfig | None = None,
         teleop_config: TeleopClientConfig | None = None,
@@ -244,9 +378,9 @@ class SessionOrchestrator:
 
         Args:
             robot_names: List of robot config names (e.g., ["arm_xarm7", "gripper_xarm7"])
-            scene: Scene to load
+            scene: Scene to load (None for hardware mode)
             laterality: Hand laterality enum
-            sim_config: Optional custom sim server config
+            sim_config: Optional custom sim server config (None for hardware mode)
             teleop_config: Optional custom teleop client config
 
         Returns:
@@ -259,19 +393,27 @@ class SessionOrchestrator:
             return False, f"Cannot start from state: {self._state.value}"
 
         self._error_message = None
-        sim_config = sim_config or SimServerConfig()
         teleop_config = teleop_config or TeleopClientConfig()
 
-        # Sync robots: pass selected robot_names and laterality to sim server
-        sim_config.robot_names = robot_names
-        sim_config.laterality = laterality
+        # Determine if we're in simulation or hardware mode
+        use_sim = teleop_config.sim_env
+
+        if use_sim:
+            # Simulation mode - require sim_config and scene
+            sim_config = sim_config or SimServerConfig()
+            sim_config.robot_names = robot_names
+            sim_config.laterality = laterality
+        else:
+            # Hardware mode - no sim server needed
+            logger.info("🔧 Hardware mode: Skipping simulation server")
+            sim_config = None
 
         # Build session config
         self._current_config = SessionConfig(
             robot_names=robot_names,
             scene=scene,
             laterality=laterality,
-            sim=sim_config,
+            sim=sim_config or SimServerConfig(),  # Use default for config storage
             teleop=teleop_config,
         )
         self._current_info = SessionInfo.from_config(self._current_config)
@@ -280,42 +422,49 @@ class SessionOrchestrator:
         laterality_str = laterality.name
 
         try:
-            # Step 0: If streaming is enabled, ensure LiveKit is running
-            if sim_config.enable_streaming:
-                success, msg = self.ensure_livekit_server()
+            discovery = None
+
+            if use_sim:
+                # ============================================================
+                # SIMULATION MODE: Start sim server and fetch discovery
+                # ============================================================
+
+                # Step 0: If streaming is enabled, ensure LiveKit is running
+                if sim_config.enable_streaming:
+                    success, msg = self.ensure_livekit_server()
+                    if not success:
+                        self._state = SessionState.ERROR
+                        self._error_message = f"LiveKit setup failed: {msg}"
+                        return False, self._error_message
+
+                # Step 1: Start sim server
+                self._state = SessionState.STARTING_SIM
+                success, msg = self._pm.start_sim(
+                    scene=scene,
+                    config=sim_config,
+                )
                 if not success:
                     self._state = SessionState.ERROR
-                    self._error_message = f"LiveKit setup failed: {msg}"
+                    self._error_message = f"Failed to start sim: {msg}"
                     return False, self._error_message
 
-            self._state = SessionState.STARTING_SIM
-            success, msg = self._pm.start_sim(
-                scene=scene,
-                config=sim_config,
-            )
-            if not success:
-                self._state = SessionState.ERROR
-                self._error_message = f"Failed to start sim: {msg}"
-                return False, self._error_message
+                # Step 2: Wait for sim to be ready using shared utility
+                self._state = SessionState.WAITING_FOR_SIM
+                is_ready = wait_for_server_ready(
+                    host=DEFAULT_DESKTOP_HOST,
+                    port=sim_config.discovery_port,
+                    timeout_sec=self.SIM_STARTUP_TIMEOUT_SEC,
+                    check_interval_sec=self.SIM_READY_CHECK_INTERVAL_SEC,
+                    is_alive_callback=lambda: self._pm.is_running("sim"),
+                    command=DiscoveryCommand,
+                )
+                if not is_ready:
+                    self._pm.stop("sim")
+                    self._state = SessionState.ERROR
+                    self._error_message = "Sim server failed to become ready"
+                    return False, self._error_message
 
-            # Step 2: Wait for sim to be ready using shared utility
-            self._state = SessionState.WAITING_FOR_SIM
-            is_ready = wait_for_server_ready(
-                host=DEFAULT_DESKTOP_HOST,
-                port=sim_config.discovery_port,
-                timeout_sec=self.SIM_STARTUP_TIMEOUT_SEC,
-                check_interval_sec=self.SIM_READY_CHECK_INTERVAL_SEC,
-                is_alive_callback=lambda: self._pm.is_running("sim"),
-                command=DiscoveryCommand,
-            )
-            if not is_ready:
-                self._pm.stop("sim")
-                self._state = SessionState.ERROR
-                self._error_message = "Sim server failed to become ready"
-                return False, self._error_message
-
-            discovery = None
-            if teleop_config.sim_env:
+                # Step 3: Fetch discovery info
                 logger.info("🔍 Fetching simulation discovery info...")
                 discovery_raw = fetch_discovery_info(
                     host=DEFAULT_DESKTOP_HOST,
@@ -324,7 +473,13 @@ class SessionOrchestrator:
                 )
                 discovery = SimDiscovery.from_json(discovery_raw)
                 logger.debug(f"✅ Discovery info: {discovery}")
+            else:
+                # ============================================================
+                # HARDWARE MODE: Skip sim server, connect directly to hardware
+                # ============================================================
+                logger.info("🤖 Hardware mode: Connecting directly to physical robots")
 
+            # Step 4: Start teleop client (both modes)
             self._state = SessionState.STARTING_TELEOP
             success, msg = self._pm.start_teleop(
                 robot_names=robot_names,
@@ -333,12 +488,13 @@ class SessionOrchestrator:
                 discovery=discovery,
             )
             if not success:
-                self._pm.stop("sim")
+                if use_sim:
+                    self._pm.stop("sim")
                 self._state = SessionState.ERROR
                 self._error_message = f"Failed to start teleop: {msg}"
                 return False, self._error_message
 
-            # Step 4: Wait for teleop to be ready
+            # Step 5: Wait for teleop to be ready
             is_teleop_ready = wait_for_server_ready(
                 host=DEFAULT_DESKTOP_HOST,
                 port=TeleopPorts.READY,
@@ -353,18 +509,24 @@ class SessionOrchestrator:
                 self._error_message = "Teleop failed to become ready"
                 return False, self._error_message
 
-            # Step 5: If recording is enabled, pause and home teleop until user clicks Start Recording
-            if sim_config.enable_recording:
+            # Step 6: If recording is enabled (sim mode only), pause robot
+            if use_sim and sim_config.enable_recording:
                 logger.info("📼 Recording enabled - pausing robot...")
                 self.send_teleop_command(Command.pause, use_handshake=True)
 
+            # Step 7: Initialize SimSettingsClient (sim mode only)
             self._state = SessionState.RUNNING
-            self._settings_client = SimSettingsClient(
-                host=DEFAULT_DESKTOP_HOST,
-                port=sim_config.settings_port,
-            )
-            logger.info(f"🚀 Session started: {', '.join(robot_names)} ({laterality_str})")
-            return True, "Session started successfully"
+            if use_sim:
+                self._settings_client = SimSettingsClient(
+                    host=DEFAULT_DESKTOP_HOST,
+                    port=sim_config.settings_port,
+                )
+            else:
+                self._settings_client = None
+
+            mode_str = "simulation" if use_sim else "hardware"
+            logger.info(f"🚀 Session started ({mode_str}): {', '.join(robot_names)} ({laterality_str})")
+            return True, f"Session started successfully ({mode_str} mode)"
 
         except Exception as e:
             self._state = SessionState.ERROR
@@ -383,13 +545,22 @@ class SessionOrchestrator:
 
         self._state = SessionState.STOPPING
 
-        # Stop in reverse order (teleop first, then sim)
+        # Stop in reverse order (teleop first, then sim if running)
         teleop_result = self._pm.stop("teleop")
-        sim_result = self._pm.stop("sim")
+
+        # Only stop sim if it was actually running
+        if self._pm.is_running("sim"):
+            sim_result = self._pm.stop("sim")
+        else:
+            sim_result = (True, "Sim not running (hardware mode)")
+
+        # Stop hardware camera streaming if running
+        self.stop_hardware_camera_streaming()
 
         self._state = SessionState.IDLE
         self._current_config = None
         self._current_info = None
+        self._settings_client = None
 
         if teleop_result[0] and sim_result[0]:
             logger.info("🛑 Session stopped")
