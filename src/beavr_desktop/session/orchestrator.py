@@ -442,19 +442,13 @@ class SessionOrchestrator:
             # Create stream server
             self._hw_stream_server = LiveKitStreamServer(rgb_camera, livekit_config)
 
-            # Start in background thread
-            import asyncio
-
-            def run_stream():
-                loop = asyncio.new_event_loop()
-                asyncio.set_event_loop(loop)
-                try:
-                    loop.run_until_complete(self._hw_stream_server.start())
-                    loop.run_forever()
-                finally:
-                    loop.close()
-
-            self._hw_stream_thread = threading.Thread(target=run_stream, daemon=True)
+            # Start in background thread using stream() method (same pattern as sim)
+            # stream() handles its own event loop and shutdown gracefully
+            self._hw_stream_thread = threading.Thread(
+                target=self._hw_stream_server.stream,
+                name="HardwareCameraStream",
+                daemon=True,
+            )
             self._hw_stream_thread.start()
 
             logger.info(f"📹 Hardware camera streaming started on port {stream_port}")
@@ -470,14 +464,16 @@ class SessionOrchestrator:
 
     def stop_hardware_camera_streaming(self) -> None:
         """Stop hardware camera streaming."""
-        import asyncio
-
         if self._hw_stream_server:
             try:
-                # Stop the stream server
-                loop = asyncio.new_event_loop()
-                loop.run_until_complete(self._hw_stream_server.stop())
-                loop.close()
+                # Signal graceful shutdown (same pattern as sim mode)
+                self._hw_stream_server.request_shutdown()
+
+                # Wait for thread to finish (stream() method handles cleanup)
+                if self._hw_stream_thread and self._hw_stream_thread.is_alive():
+                    self._hw_stream_thread.join(timeout=3.0)
+                    if self._hw_stream_thread.is_alive():
+                        logger.warning("Hardware stream thread did not stop cleanly")
             except Exception as e:
                 logger.warning(f"Error stopping stream server: {e}")
             self._hw_stream_server = None
