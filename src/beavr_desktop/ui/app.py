@@ -85,7 +85,7 @@ with col1:
     render_playback_view(orchestrator, status)
 
 with col2:
-    render_component_status(status, streaming_data["enable_streaming"])
+    render_component_status(status, streaming_data["enable_streaming"], hardware_mode=hardware_mode)
 
 # Recording Overlays/Dialogs
 render_recording_view(orchestrator, status)

@@ -151,7 +151,13 @@ class SessionOrchestrator:
         self._hw_stream_thread = None
 
     def ensure_livekit_server(self) -> tuple[bool, str]:
-        """Ensure the LiveKit Docker container is running.
+        """Ensure the LiveKit Docker container is running with the correct IP.
+
+        This method:
+        1. Checks if the container is running
+        2. If running, verifies the configured IP matches the current local IP
+        3. Restarts the container if IP has changed
+        4. Starts a new container if not running
 
         Returns:
             Tuple of (success, message)
@@ -162,35 +168,42 @@ class SessionOrchestrator:
         from beavr_configs.network import get_local_ipv4
 
         try:
+            # Get current local IP
+            local_ip = get_local_ipv4()
+
+            # Get compose file path
+            compose_path = self._get_livekit_compose_path()
+            if not compose_path:
+                return False, "Could not find LiveKit compose file"
+
             # 1. Check if container is already running
+            # Note: docker-compose names containers as "{project}-{service}-{n}" e.g. "docker-livekit-1"
             check_cmd = ["docker", "ps", "--filter", "name=livekit", "--format", "{{.Names}}"]
             result = subprocess.run(check_cmd, capture_output=True, text=True, check=True)
+            container_names = result.stdout.strip().split("\n") if result.stdout.strip() else []
+            # Find any container with 'livekit' in the name
+            livekit_container = next((name for name in container_names if "livekit" in name.lower()), None)
 
-            if "livekit" in result.stdout:
-                return True, "LiveKit server is already running"
+            if livekit_container:
+                # Container is running - check if IP matches
+                container_ip = self._get_livekit_container_ip()
 
-            # 2. If not running, attempt to start it
-            logger.info("🚢 LiveKit server not found. Attempting to start via docker compose...")
+                if container_ip and container_ip != local_ip:
+                    # IP has changed - need to restart
+                    logger.info(
+                        f"🔄 IP changed: container has {container_ip}, current is {local_ip}. Restarting..."
+                    )
+                    return self._restart_livekit_container(compose_path, local_ip)
+                else:
+                    logger.debug(f"✅ LiveKit running with correct IP: {local_ip}")
+                    return True, "LiveKit server is already running with correct IP"
 
-            # Find docker-compose.livekit.yml in beavr-network package
-            from importlib.resources import files
+            # 2. Container not running - start it
+            logger.info("🚢 LiveKit server not found. Starting via docker compose...")
+            logger.info(f"🌐 LiveKit will advertise IP: {local_ip}")
 
-            compose_path = files("beavr_network") / "../../docker/docker-compose.livekit.yml"
-            # Resolve to actual path
-            compose_path = compose_path.resolve() if hasattr(compose_path, "resolve") else str(compose_path)
-
-            from pathlib import Path
-
-            compose_path = Path(str(compose_path))
-
-            if not compose_path.exists():
-                return False, f"Could not find LiveKit compose file at {compose_path}"
-
-            # Auto-detect local IP for LiveKit to advertise to remote clients
-            local_ip = get_local_ipv4()
             env = os.environ.copy()
             env["LIVEKIT_NODE_IP"] = local_ip
-            logger.info(f"🌐 LiveKit will advertise IP: {local_ip}")
 
             start_cmd = ["docker", "compose", "-f", str(compose_path), "up", "-d"]
             subprocess.run(start_cmd, check=True, capture_output=True, env=env)
@@ -207,12 +220,155 @@ class SessionOrchestrator:
             logger.error(f"❌ {error_msg}")
             return False, error_msg
 
+    def _get_livekit_compose_path(self):
+        """Get the path to the LiveKit docker-compose file.
+
+        Returns:
+            Path object to compose file, or None if not found
+        """
+        from importlib.resources import files
+        from pathlib import Path
+
+        compose_path = files("beavr_network") / "../../docker/docker-compose.livekit.yml"
+        compose_path = compose_path.resolve() if hasattr(compose_path, "resolve") else str(compose_path)
+        compose_path = Path(str(compose_path))
+
+        if not compose_path.exists():
+            return None
+        return compose_path
+
+    def _get_livekit_container_name(self) -> str | None:
+        """Get the name of the running LiveKit container.
+
+        Docker-compose names containers as "{project}-{service}-{n}" e.g. "docker-livekit-1"
+
+        Returns:
+            Container name, or None if not running
+        """
+        import subprocess
+
+        try:
+            check_cmd = ["docker", "ps", "--filter", "name=livekit", "--format", "{{.Names}}"]
+            result = subprocess.run(check_cmd, capture_output=True, text=True, check=True)
+            container_names = result.stdout.strip().split("\n") if result.stdout.strip() else []
+            return next((name for name in container_names if "livekit" in name.lower()), None)
+        except Exception:
+            return None
+
+    def _get_livekit_container_ip(self) -> str | None:
+        """Get the LIVEKIT_NODE_IP from the running LiveKit container.
+
+        Returns:
+            The IP address configured in the container, or None if not running/found
+        """
+        import subprocess
+
+        try:
+            # First get the actual container name
+            container_name = self._get_livekit_container_name()
+            if not container_name:
+                return None
+
+            # Get environment variables from running container
+            cmd = [
+                "docker", "inspect", "--format",
+                "{{range .Config.Env}}{{println .}}{{end}}",
+                container_name
+            ]
+            result = subprocess.run(cmd, capture_output=True, text=True, check=True)
+
+            # Parse LIVEKIT_NODE_IP from output
+            for line in result.stdout.strip().split("\n"):
+                if line.startswith("LIVEKIT_NODE_IP="):
+                    return line.split("=", 1)[1]
+
+            return None
+        except subprocess.CalledProcessError:
+            # Container not running or doesn't exist
+            return None
+        except Exception as e:
+            logger.warning(f"Error inspecting LiveKit container: {e}")
+            return None
+
+    def _restart_livekit_container(self, compose_path, new_ip: str) -> tuple[bool, str]:
+        """Stop and restart LiveKit container with new IP.
+
+        Args:
+            compose_path: Path to docker-compose file
+            new_ip: New IP address to configure
+
+        Returns:
+            Tuple of (success, message)
+        """
+        import os
+        import subprocess
+
+        try:
+            logger.info(f"🔄 Restarting LiveKit with new IP: {new_ip}")
+
+            # Stop the existing container
+            stop_cmd = ["docker", "compose", "-f", str(compose_path), "down"]
+            subprocess.run(stop_cmd, check=True, capture_output=True)
+
+            # Start with new IP
+            env = os.environ.copy()
+            env["LIVEKIT_NODE_IP"] = new_ip
+
+            start_cmd = ["docker", "compose", "-f", str(compose_path), "up", "-d"]
+            subprocess.run(start_cmd, check=True, capture_output=True, env=env)
+
+            logger.info(f"✅ LiveKit restarted with IP: {new_ip}")
+            return True, f"LiveKit restarted with IP {new_ip}"
+
+        except subprocess.CalledProcessError as e:
+            error_msg = f"Docker restart error: {e.stderr if e.stderr else str(e)}"
+            logger.error(f"❌ {error_msg}")
+            return False, error_msg
+        except Exception as e:
+            error_msg = f"Failed to restart LiveKit: {str(e)}"
+            logger.error(f"❌ {error_msg}")
+            return False, error_msg
+
+    def stop_livekit_server(self) -> tuple[bool, str]:
+        """Stop the LiveKit Docker container.
+
+        Returns:
+            Tuple of (success, message)
+        """
+        import subprocess
+
+        try:
+            compose_path = self._get_livekit_compose_path()
+            if not compose_path:
+                return True, "LiveKit compose file not found (nothing to stop)"
+
+            # Check if container is running first
+            container_name = self._get_livekit_container_name()
+            if not container_name:
+                return True, "LiveKit container not running"
+
+            # Stop the container
+            stop_cmd = ["docker", "compose", "-f", str(compose_path), "down"]
+            subprocess.run(stop_cmd, check=True, capture_output=True)
+
+            logger.info("🛑 LiveKit server stopped")
+            return True, "LiveKit server stopped"
+
+        except subprocess.CalledProcessError as e:
+            error_msg = f"Docker stop error: {e.stderr if e.stderr else str(e)}"
+            logger.error(f"❌ {error_msg}")
+            return False, error_msg
+        except Exception as e:
+            error_msg = f"Failed to stop LiveKit: {str(e)}"
+            logger.error(f"❌ {error_msg}")
+            return False, error_msg
+
     def start_hardware_camera_streaming(
         self,
         camera_device: int | str = 0,
         resolution: tuple[int, int] = (640, 480),
         fps: int = 30,
-        stream_port: int = 8765,
+        stream_port: int = 8080,
     ) -> tuple[bool, str]:
         """Start hardware camera streaming via LiveKit.
 
@@ -239,7 +395,7 @@ class SessionOrchestrator:
 
             # Create and connect camera
             camera_config = OpenCVCameraConfig(
-                device=camera_device,
+                index_or_path=camera_device,
                 width=resolution[0],
                 height=resolution[1],
                 fps=fps,

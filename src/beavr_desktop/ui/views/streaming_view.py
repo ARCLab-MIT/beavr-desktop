@@ -5,10 +5,12 @@ from beavr_desktop.ui.components.keyboard_panel import get_broadcaster_from_sess
 
 
 def render_streaming_view(orchestrator, status):
-    """Render simulation camera stream and keyboard panel."""
+    """Render camera stream (sim or hardware) and keyboard panel."""
     if status.state == SessionState.RUNNING and not st.session_state.get("recording_session_active"):
         st.divider()
-        st.subheader("📺 Simulation Camera")
+        hardware_mode = st.session_state.get("hardware_mode", False)
+        title = "Hardware Camera" if hardware_mode else "Simulation Camera"
+        st.subheader(f"📺 {title}")
         stream_url = "http://localhost:8080"
         st.components.v1.iframe(stream_url, height=500, scrolling=True)
 

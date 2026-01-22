@@ -169,6 +169,7 @@ def render_session_control(orchestrator, status, config_data):
                                     camera_device=s_cfg.get("camera_device", 0),
                                     resolution=s_cfg["stream_resolution"],
                                     fps=s_cfg["stream_fps"],
+                                    stream_port=8080,
                                 )
                                 if camera_ok:
                                     st.info(f"📹 {camera_msg}")
