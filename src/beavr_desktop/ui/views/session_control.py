@@ -1,7 +1,7 @@
 import streamlit as st
 from beavr_configs.robots import get_robot_adapter_type
 from beavr_configs.sim.schemas import SimServerConfig
-from beavr_configs.teleop import check_vr_connection
+from beavr_configs.teleop import get_vr_connected
 from beavr_configs.teleop.schemas import TeleopClientConfig
 from beavr_teleop.teleop.configs.registry import has_hardware_adapter
 
@@ -39,22 +39,7 @@ def render_session_control(orchestrator, status, config_data):
     """Render session start/stop controls."""
     st.header("🚀 Session Control")
 
-    status_colors = {
-        SessionState.IDLE: "gray",
-        SessionState.STARTING_SIM: "orange",
-        SessionState.WAITING_FOR_SIM: "orange",
-        SessionState.STARTING_TELEOP: "orange",
-        SessionState.RUNNING: "green",
-        SessionState.STOPPING: "orange",
-        SessionState.ERROR: "red",
-    }
-
-    color = status_colors.get(status.state, "gray")
-    st.markdown(f":{color}[Status: {status.message}]")
-
-    start_disabled = status.state not in (SessionState.IDLE, SessionState.ERROR)
-
-    # VR Check
+    # Extract config values first
     arm_input = config_data["arm_input"]
     hand_input = config_data["hand_input"]
     arm_yaml_default = config_data["arm_yaml_default"]
@@ -63,17 +48,43 @@ def render_session_control(orchestrator, status, config_data):
     teleop_host = config_data["teleop_host"]
     robot_names_for_session = config_data["robot_names"]
 
-    needs_vr = arm_input in ["Use YAML Default", "VR Headset"] and "VR" in arm_yaml_default
+    # Check if VR is needed
+    needs_vr = arm_input in ["Use YAML Default", "VR Headset"] and "vr" in arm_yaml_default.lower()
     needs_vr = needs_vr or (
-        hand_input in ["Use YAML Default", "VR Headset"] and selected_hand and "VR" in hand_yaml_default
+        hand_input in ["Use YAML Default", "VR Headset"] and selected_hand and "vr" in hand_yaml_default.lower()
     )
 
+    # Check VR status before displaying status line (only when IDLE and VR is needed)
+    vr_connected = None
+    if needs_vr and status.state == SessionState.IDLE:
+        vr_connected = get_vr_connected(teleop_host)
+
+    # Determine status display based on session state AND VR status
+    status_colors = {
+        SessionState.IDLE: "green",
+        SessionState.STARTING_SIM: "orange",
+        SessionState.WAITING_FOR_SIM: "orange",
+        SessionState.STARTING_TELEOP: "orange",
+        SessionState.RUNNING: "green",
+        SessionState.STOPPING: "orange",
+        SessionState.ERROR: "red",
+    }
+
+    # Override status display when VR is needed but not connected
+    if needs_vr and status.state == SessionState.IDLE and not vr_connected:
+        st.markdown(":orange[Status: Waiting for VR headset]")
+    else:
+        color = status_colors.get(status.state, "gray")
+        st.markdown(f":{color}[Status: {status.message}]")
+
+    start_disabled = status.state not in (SessionState.IDLE, SessionState.ERROR)
+
+    # VR status indicator and check button
     if needs_vr and not start_disabled:
-        vr_connected = check_vr_connection(host=teleop_host)
         if vr_connected:
             st.markdown(":green[**VR Connected**]")
         else:
-            st.markdown(":red[**VR Not Connected**] (Waiting for headset...)")
+            st.markdown(":red[**VR Not Connected**]")
             start_disabled = True
             if st.button("Check Connection", key="check_vr"):
                 st.rerun()

@@ -92,6 +92,49 @@ def render_streaming_config(selected_scene=None, hardware_mode: bool = False):
                         help="Enter device index manually (e.g., 0, 2, 3)",
                     )
 
+                # Live camera preview using WebRTC for smooth video
+                if camera_device is not None:
+                    preview_on = st.toggle(
+                        "📹 Live Preview",
+                        value=st.session_state.get("camera_preview_on", False),
+                        key="camera_preview_toggle",
+                    )
+                    st.session_state.camera_preview_on = preview_on
+
+                    if preview_on:
+                        try:
+                            from streamlit_webrtc import webrtc_streamer
+
+                            # Hide the STOP button with CSS
+                            st.markdown(
+                                """<style>
+                                .stWebrtcStreamer button { display: none !important; }
+                                .stWebrtcStreamer video { max-height: 200px; object-fit: contain; }
+                                </style>""",
+                                unsafe_allow_html=True,
+                            )
+
+                            webrtc_streamer(
+                                key=f"camera_preview_{camera_device}",
+                                rtc_configuration={"iceServers": [{"urls": ["stun:stun.l.google.com:19302"]}]},
+                                media_stream_constraints={
+                                    "video": {
+                                        "deviceId": str(camera_device),
+                                        "width": {"ideal": 320},
+                                        "height": {"ideal": 240},
+                                    },
+                                    "audio": False,
+                                },
+                                desired_playing_state=True,
+                                video_html_attrs={
+                                    "autoPlay": True,
+                                    "muted": True,
+                                    "style": {"width": "100%", "max-height": "200px"},
+                                },
+                            )
+                        except ImportError:
+                            st.warning("streamlit-webrtc not installed.")
+
             # Sim-only: camera name selector from scene
             if not hardware_mode:
                 camera_options = ["overhead"]

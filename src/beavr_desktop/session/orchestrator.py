@@ -12,6 +12,7 @@ from beavr_configs.sim.protocol import DiscoveryCommand, SceneId, SimSettingsCom
 from beavr_configs.sim.schemas import SimResponse, SimServerConfig
 from beavr_configs.teleop import HandshakeCommand, TeleopPorts
 from beavr_configs.teleop.schemas import PortName, TeleopClientConfig
+from beavr_configs.teleop.vr import stop_vr_monitor, start_vr_monitor
 from beavr_network.network.utils import fetch_discovery_info, wait_for_server_ready
 
 from .manager import ProcessManager
@@ -631,7 +632,11 @@ class SessionOrchestrator:
                 # ============================================================
                 logger.info("🤖 Hardware mode: Connecting directly to physical robots")
 
-            # Step 4: Start teleop client (both modes)
+            # Step 4: Stop VR monitor before teleop binds the port
+            stop_vr_monitor()
+            logger.debug("🛑 VR monitor stopped (teleop will bind port)")
+
+            # Step 5: Start teleop client (both modes)
             self._state = SessionState.STARTING_TELEOP
             success, msg = self._pm.start_teleop(
                 robot_names=robot_names,
@@ -708,6 +713,10 @@ class SessionOrchestrator:
 
         # Stop hardware camera streaming if running
         self.stop_hardware_camera_streaming()
+
+        # Restart VR monitor now that teleop has released the port
+        start_vr_monitor()
+        logger.debug("🟢 VR monitor restarted")
 
         self._state = SessionState.IDLE
         self._current_config = None
