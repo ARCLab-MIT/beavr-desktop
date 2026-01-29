@@ -56,7 +56,7 @@ with st.sidebar:
     robot_data = render_robot_config(selected_scene)
     teleop_host = render_input_config()
     streaming_data = render_streaming_config(selected_scene, hardware_mode=hardware_mode)
-    recording_data = render_recording_config()
+    recording_data = render_recording_config(hardware_mode=hardware_mode)
     hub_data = render_hub_config(status, recording_data["enable_recording"])
     render_playback_config(status, recording_data["available_datasets"], recording_data["datasets_dir"])
 

@@ -404,23 +404,8 @@ class SessionOrchestrator:
             self._hw_camera = OpenCVCamera(camera_config)
             self._hw_camera.connect()
 
-            # Create a wrapper that converts BGR to RGB for LiveKit
-            class RGBCameraWrapper:
-                """Wraps OpenCVCamera to provide RGB frames for LiveKit."""
-
-                def __init__(self, camera):
-                    self._camera = camera
-                    import cv2
-                    self._cv2 = cv2
-
-                def async_read(self, timeout_ms: int = 200):
-                    frame = self._camera.async_read(timeout_ms=timeout_ms)
-                    if frame is not None:
-                        # Convert BGR to RGB
-                        return self._cv2.cvtColor(frame, self._cv2.COLOR_BGR2RGB)
-                    return None
-
-            rgb_camera = RGBCameraWrapper(self._hw_camera)
+            # OpenCVCamera already outputs RGB by default (color_mode=ColorMode.RGB)
+            # No conversion needed - pass camera directly to LiveKit
 
             # Create LiveKit config
             import importlib.resources
@@ -440,8 +425,8 @@ class SessionOrchestrator:
                 doc_root=str(web_client_dir),
             )
 
-            # Create stream server
-            self._hw_stream_server = LiveKitStreamServer(rgb_camera, livekit_config)
+            # Create stream server (OpenCVCamera already outputs RGB)
+            self._hw_stream_server = LiveKitStreamServer(self._hw_camera, livekit_config)
 
             # Start in background thread using stream() method (same pattern as sim)
             # stream() handles its own event loop and shutdown gracefully

@@ -4,8 +4,12 @@ from pathlib import Path
 import streamlit as st
 
 
-def render_recording_config():
-    """Render recording-related settings in sidebar."""
+def render_recording_config(hardware_mode: bool = False):
+    """Render recording-related settings in sidebar.
+
+    Note: Recording works in both simulation and hardware modes.
+    It captures joint positions and camera frames.
+    """
     st.divider()
     st.subheader(" Recording Configuration")
 
