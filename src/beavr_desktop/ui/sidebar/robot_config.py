@@ -28,6 +28,7 @@ def render_robot_config(selected_scene):
     available_hands = [r for r in all_robots if r.startswith("hand_") or r.startswith("gripper_")]
 
     mobile_options = ["None"] + available_mobiles
+    arm_options = ["None"] + available_arms
     hand_options = ["None"] + available_hands
 
     # Handle automatic defaulting when scene changes
@@ -54,8 +55,8 @@ def render_robot_config(selected_scene):
             else:
                 st.session_state.selected_mobile_idx = 0
 
-            if default_arm and default_arm in available_arms:
-                st.session_state.selected_arm_idx = available_arms.index(default_arm)
+            if default_arm and default_arm in arm_options:
+                st.session_state.selected_arm_idx = arm_options.index(default_arm)
             else:
                 st.session_state.selected_arm_idx = 0
 
@@ -103,17 +104,18 @@ def render_robot_config(selected_scene):
     st.markdown("**🦾 Arm**")
     arm_col1, arm_col2 = st.columns([2, 1])
     with arm_col1:
-        selected_arm = st.selectbox(
+        selected_arm_raw = st.selectbox(
             "Robot",
-            available_arms,
+            arm_options,
             index=st.session_state.get("selected_arm_idx", 0),
-            help="Select the robot arm to use",
+            help="Select the robot arm to use, or None for hand-only",
             key="arm_selector_comp",
             label_visibility="collapsed",
             on_change=lambda: st.session_state.update(
-                {"selected_arm_idx": available_arms.index(st.session_state.arm_selector_comp)}
+                {"selected_arm_idx": arm_options.index(st.session_state.arm_selector_comp)}
             ),
         )
+    selected_arm = None if selected_arm_raw == "None" else selected_arm_raw
     with arm_col2:
         arm_yaml_default = get_robot_default_input_device(selected_arm)
         arm_input = st.selectbox(
@@ -123,6 +125,7 @@ def render_robot_config(selected_scene):
             help=f"YAML default: {arm_yaml_default}",
             key="arm_input_selector",
             label_visibility="collapsed",
+            disabled=selected_arm is None,
         )
 
     st.markdown("**🤚 Hand / Gripper**")

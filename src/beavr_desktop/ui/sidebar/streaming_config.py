@@ -66,31 +66,61 @@ def render_streaming_config(selected_scene=None, hardware_mode: bool = False):
         with st.expander(expander_label, expanded=False):
             # Hardware-only: camera device selector
             if hardware_mode:
+                # Refresh button to re-detect cameras
+                cam_col1, cam_col2 = st.columns([3, 1])
+                with cam_col2:
+                    if st.button("🔄", help="Re-detect cameras"):
+                        _detect_cameras.clear()
+                        st.rerun()
+
                 cameras = _detect_cameras()
+                use_manual = st.session_state.get("use_manual_camera", not cameras)
+
+                with cam_col1:
+                    if not cameras and not use_manual:
+                        st.warning("No external cameras detected")
 
                 if cameras:
                     # Build options: "Name (device_id)"
                     camera_options = {f"{cam['name']} ({cam['id']})": cam["id"] for cam in cameras}
+
+                    # Try to restore previous selection by camera ID
+                    default_index = 0
+                    prev_camera_id = st.session_state.get("selected_camera_id")
+                    if prev_camera_id is not None:
+                        for idx, (label, cam_id) in enumerate(camera_options.items()):
+                            if cam_id == prev_camera_id:
+                                default_index = idx
+                                break
+
                     selected = st.selectbox(
                         "Camera",
                         options=list(camera_options.keys()),
+                        index=default_index,
                         help="Detected external cameras (built-in webcams filtered)",
                     )
                     camera_device = camera_options[selected]
+                    st.session_state.selected_camera_id = camera_device
                 else:
-                    st.warning("No external cameras detected")
                     camera_device = 0
 
                 # Manual fallback
-                use_manual = st.checkbox("Use manual device index", value=not cameras)
+                use_manual = st.checkbox(
+                    "Use manual device index",
+                    value=st.session_state.get("use_manual_camera", not cameras),
+                )
+                st.session_state.use_manual_camera = use_manual
+
                 if use_manual:
                     camera_device = st.number_input(
                         "Device Index",
-                        value=0,
+                        value=st.session_state.get("manual_camera_index", 0),
                         min_value=0,
                         max_value=60,
                         help="Enter device index manually (e.g., 0, 2, 3)",
                     )
+                    st.session_state.manual_camera_index = camera_device
+                    st.session_state.selected_camera_id = camera_device
 
                 # Live camera preview using WebRTC for smooth video
                 if camera_device is not None:
