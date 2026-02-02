@@ -5,6 +5,7 @@ from beavr_configs.teleop import get_vr_connected
 from beavr_configs.teleop.schemas import TeleopClientConfig
 from beavr_teleop.teleop.configs.registry import has_hardware_adapter
 
+from beavr_desktop.session.manager import ProcessManager
 from beavr_desktop.session.orchestrator import SessionState
 from beavr_desktop.ui.components.keyboard_panel import (
     cleanup_broadcaster_in_session,
@@ -38,6 +39,39 @@ def get_unsupported_hardware_robots(robot_names: list[str]) -> list[tuple[str, s
 def render_session_control(orchestrator, status, config_data):
     """Render session start/stop controls."""
     st.header("🚀 Session Control")
+
+    # Handle orphaned session from previous run
+    orphan = st.session_state.get("orphan_session")
+    if orphan and status.state == SessionState.IDLE:
+        config = orphan.get("config", {})
+        robots = ", ".join(config.get("robot_names", ["unknown"]))
+        mode = "Hardware" if config.get("hardware_mode") else "Simulation"
+        started = orphan.get("started_at", "unknown time")
+
+        st.warning(f"An existing session is running ({mode} mode: {robots}, started {started})")
+        col_reconnect, col_stop = st.columns(2)
+
+        with col_reconnect:
+            if st.button("Reconnect", use_container_width=True, type="primary"):
+                success, msg = orchestrator.reconnect_to_session(orphan)
+                if success:
+                    st.success(msg)
+                    st.session_state["hardware_mode"] = config.get("hardware_mode", False)
+                else:
+                    st.error(msg)
+                st.session_state.orphan_session = None
+                st.rerun()
+
+        with col_stop:
+            if st.button("Stop and Start Fresh", use_container_width=True):
+                pm = st.session_state.get("process_manager")
+                if pm:
+                    pm.kill_orphan_processes(orphan)
+                st.session_state.orphan_session = None
+                st.success("Orphan session stopped")
+                st.rerun()
+
+        return  # Don't render normal controls while orphan UI is shown
 
     # Extract config values first
     arm_input = config_data["arm_input"]

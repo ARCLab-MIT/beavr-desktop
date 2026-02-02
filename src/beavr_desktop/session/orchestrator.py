@@ -666,6 +666,14 @@ class SessionOrchestrator:
             else:
                 self._settings_client = None
 
+            # Persist session info for orphan recovery
+            self._pm.save_session_file({
+                "robot_names": robot_names,
+                "scene": scene.value if scene else None,
+                "laterality": laterality_str,
+                "hardware_mode": not use_sim,
+            })
+
             mode_str = "simulation" if use_sim else "hardware"
             logger.info(f"🚀 Session started ({mode_str}): {', '.join(robot_names)} ({laterality_str})")
             return True, f"Session started successfully ({mode_str} mode)"
@@ -699,6 +707,9 @@ class SessionOrchestrator:
         # Stop hardware camera streaming if running
         self.stop_hardware_camera_streaming()
 
+        # Clear session file (no longer needed for orphan recovery)
+        self._pm.clear_session_file()
+
         # Restart VR monitor now that teleop has released the port
         start_vr_monitor()
         logger.debug("🟢 VR monitor restarted")
@@ -718,6 +729,36 @@ class SessionOrchestrator:
             if not sim_result[0]:
                 errors.append(f"sim: {sim_result[1]}")
             return False, f"Some components failed to stop: {'; '.join(errors)}"
+
+    def reconnect_to_session(self, orphan_data: dict) -> tuple[bool, str]:
+        """Reconnect to an orphaned session from a previous run.
+
+        Adopts existing processes and restores orchestrator state.
+
+        Args:
+            orphan_data: Dict from ProcessManager.detect_orphan_session()
+
+        Returns:
+            Tuple of (success, message)
+        """
+        if self._state == SessionState.RUNNING:
+            return False, "Session already running"
+
+        config = orphan_data.get("config", {})
+        if not self._pm.adopt_processes(orphan_data):
+            return False, "No live processes to adopt"
+
+        # Restore minimal session info
+        self._current_info = SessionInfo(
+            robots=config.get("robot_names", []),
+            laterality=HandSide[config.get("laterality", "right")],
+        )
+        self._state = SessionState.RUNNING
+
+        robot_str = ", ".join(config.get("robot_names", ["unknown"]))
+        mode_str = "hardware" if config.get("hardware_mode") else "simulation"
+        logger.info(f"🔄 Reconnected to orphan session ({mode_str}): {robot_str}")
+        return True, f"Reconnected to existing session ({mode_str} mode)"
 
     def next_episode(self, paused: bool = True) -> tuple[bool, str]:
         """Trigger next episode in simulation."""

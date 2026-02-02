@@ -46,6 +46,12 @@ def init_session_state():
             atexit.register(_cleanup_livekit)
             _atexit_registered = True
 
+    # Check for orphaned session from previous run (once per Streamlit session)
+    if "orphan_checked" not in st.session_state:
+        orphan = ProcessManager.detect_orphan_session()
+        st.session_state.orphan_session = orphan
+        st.session_state.orphan_checked = True
+
     if "hub_validated" not in st.session_state:
         st.session_state.hub_validated = False
 
