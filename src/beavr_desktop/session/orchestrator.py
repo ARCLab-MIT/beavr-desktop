@@ -12,7 +12,7 @@ from beavr_configs.sim.protocol import DiscoveryCommand, SceneId, SimSettingsCom
 from beavr_configs.sim.schemas import SimResponse, SimServerConfig
 from beavr_configs.teleop import HandshakeCommand, TeleopPorts
 from beavr_configs.teleop.schemas import PortName, TeleopClientConfig
-from beavr_configs.teleop.vr import stop_vr_monitor, start_vr_monitor
+from beavr_configs.teleop.vr import start_vr_monitor, stop_vr_monitor
 from beavr_network.network.utils import fetch_discovery_info, wait_for_server_ready
 
 from .manager import ProcessManager
