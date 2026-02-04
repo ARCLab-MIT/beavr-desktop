@@ -48,9 +48,9 @@ class TestHostUsageInModules:
 
     def test_teleop_protocol_exports_teleop_host(self):
         """Verify teleop protocol exports DEFAULT_TELEOP_HOST."""
-        from beavr_configs.teleop.protocol import DEFAULT_TELEOP_HOST as protocol_host
+        from beavr_configs.teleop.protocol import DEFAULT_TELEOP_HOST as PROTOCOL_HOST
 
-        assert protocol_host == DEFAULT_TELEOP_HOST
+        assert PROTOCOL_HOST == DEFAULT_TELEOP_HOST
 
     def test_teleop_session_uses_teleop_host(self):
         """Verify TeleopSession uses DEFAULT_TELEOP_HOST as default."""
