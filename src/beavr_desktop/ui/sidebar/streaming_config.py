@@ -66,21 +66,18 @@ def render_streaming_config(selected_scene=None, hardware_mode: bool = False):
         with st.expander(expander_label, expanded=False):
             # Hardware-only: camera device selector
             if hardware_mode:
-                # Refresh button to re-detect cameras
-                cam_col1, cam_col2 = st.columns([3, 1])
-                with cam_col2:
-                    if st.button("🔄", help="Re-detect cameras"):
-                        _detect_cameras.clear()
-                        st.rerun()
+                # Camera detection with refresh button
+                if st.button("🔄 Refresh Camera List", help="Re-detect available cameras"):
+                    _detect_cameras.clear()
+                    st.rerun()
 
                 cameras = _detect_cameras()
                 use_manual = st.session_state.get("use_manual_camera", not cameras)
 
-                with cam_col1:
-                    if not cameras and not use_manual:
-                        st.warning("No external cameras detected")
+                if not cameras:
+                    st.warning("No external cameras detected. Using manual device index.")
 
-                if cameras:
+                if cameras and not use_manual:
                     # Build options: "Name (device_id)"
                     camera_options = {f"{cam['name']} ({cam['id']})": cam["id"] for cam in cameras}
 
@@ -117,28 +114,29 @@ def render_streaming_config(selected_scene=None, hardware_mode: bool = False):
                         value=st.session_state.get("manual_camera_index", 0),
                         min_value=0,
                         max_value=60,
-                        help="Enter device index manually (e.g., 0, 2, 3)",
+                        help="Enter device index manually (e.g., 0, 1, 2)",
                     )
                     st.session_state.manual_camera_index = camera_device
                     st.session_state.selected_camera_id = camera_device
 
-                # Live camera preview using WebRTC for smooth video
+                # Live camera preview using WebRTC
                 if camera_device is not None:
                     preview_on = st.toggle(
-                        "📹 Live Preview",
+                        "Live Preview",
                         value=st.session_state.get("camera_preview_on", False),
                         key="camera_preview_toggle",
+                        help="Select your camera in the browser permission dialog",
                     )
                     st.session_state.camera_preview_on = preview_on
 
                     if preview_on:
                         try:
-                            from streamlit_webrtc import webrtc_streamer
+                            from streamlit_webrtc import WebRtcMode, webrtc_streamer
 
-                            # Hide the STOP button with CSS
+                            st.info("Select your camera using the device selector in the permissions window.")
+
                             st.markdown(
                                 """<style>
-                                .stWebrtcStreamer button { display: none !important; }
                                 .stWebrtcStreamer video { max-height: 200px; object-fit: contain; }
                                 </style>""",
                                 unsafe_allow_html=True,
@@ -146,15 +144,9 @@ def render_streaming_config(selected_scene=None, hardware_mode: bool = False):
 
                             webrtc_streamer(
                                 key=f"camera_preview_{camera_device}",
+                                mode=WebRtcMode.SENDRECV,
                                 rtc_configuration={"iceServers": [{"urls": ["stun:stun.l.google.com:19302"]}]},
-                                media_stream_constraints={
-                                    "video": {
-                                        "deviceId": str(camera_device),
-                                        "width": {"ideal": 320},
-                                        "height": {"ideal": 240},
-                                    },
-                                    "audio": False,
-                                },
+                                media_stream_constraints={"video": True, "audio": False},
                                 desired_playing_state=True,
                                 video_html_attrs={
                                     "autoPlay": True,
@@ -162,8 +154,8 @@ def render_streaming_config(selected_scene=None, hardware_mode: bool = False):
                                     "style": {"width": "100%", "max-height": "200px"},
                                 },
                             )
-                        except ImportError:
-                            st.warning("streamlit-webrtc not installed.")
+                        except ImportError as e:
+                            st.warning(f"Missing dependency: {e}")
 
             # Sim-only: camera name selector from scene
             if not hardware_mode:
