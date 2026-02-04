@@ -669,12 +669,14 @@ class SessionOrchestrator:
                 self._settings_client = None
 
             # Persist session info for orphan recovery
-            self._pm.save_session_file({
-                "robot_names": robot_names,
-                "scene": scene.value if scene else None,
-                "laterality": laterality_str,
-                "hardware_mode": not use_sim,
-            })
+            self._pm.save_session_file(
+                {
+                    "robot_names": robot_names,
+                    "scene": scene.value if scene else None,
+                    "laterality": laterality_str,
+                    "hardware_mode": not use_sim,
+                }
+            )
 
             mode_str = "simulation" if use_sim else "hardware"
             logger.info(f"🚀 Session started ({mode_str}): {', '.join(robot_names)} ({laterality_str})")

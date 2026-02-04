@@ -16,16 +16,15 @@ def _cleanup_livekit():
         # Get container IDs with 'livekit' in name
         result = subprocess.run(
             ["docker", "ps", "--filter", "name=livekit", "--format", "{{.ID}}"],
-            capture_output=True, text=True
+            capture_output=True,
+            text=True,
         )
         container_ids = result.stdout.strip().split("\n")
         for cid in container_ids:
             if cid:
                 # Fire and forget - don't wait for container to stop
                 subprocess.Popen(
-                    ["docker", "stop", "-t", "1", cid],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL
+                    ["docker", "stop", "-t", "1", cid], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
                 )
     except Exception:
         pass  # Silently ignore errors during cleanup
