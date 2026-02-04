@@ -85,7 +85,7 @@ def render_streaming_config(selected_scene=None, hardware_mode: bool = False):
                     default_index = 0
                     prev_camera_id = st.session_state.get("selected_camera_id")
                     if prev_camera_id is not None:
-                        for idx, (label, cam_id) in enumerate(camera_options.items()):
+                        for idx, (_label, cam_id) in enumerate(camera_options.items()):
                             if cam_id == prev_camera_id:
                                 default_index = idx
                                 break
@@ -145,7 +145,9 @@ def render_streaming_config(selected_scene=None, hardware_mode: bool = False):
                             webrtc_streamer(
                                 key=f"camera_preview_{camera_device}",
                                 mode=WebRtcMode.SENDRECV,
-                                rtc_configuration={"iceServers": [{"urls": ["stun:stun.l.google.com:19302"]}]},
+                                rtc_configuration={
+                                    "iceServers": [{"urls": ["stun:stun.l.google.com:19302"]}]
+                                },
                                 media_stream_constraints={"video": True, "audio": False},
                                 desired_playing_state=True,
                                 video_html_attrs={

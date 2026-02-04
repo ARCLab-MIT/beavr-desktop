@@ -5,7 +5,6 @@ from beavr_configs.teleop import get_vr_connected
 from beavr_configs.teleop.schemas import TeleopClientConfig
 from beavr_teleop.teleop.configs.registry import has_hardware_adapter
 
-from beavr_desktop.session.manager import ProcessManager
 from beavr_desktop.session.orchestrator import SessionState
 from beavr_desktop.ui.components.keyboard_panel import (
     cleanup_broadcaster_in_session,
@@ -85,7 +84,9 @@ def render_session_control(orchestrator, status, config_data):
     # Check if VR is needed
     needs_vr = arm_input in ["Use YAML Default", "VR Headset"] and "vr" in arm_yaml_default.lower()
     needs_vr = needs_vr or (
-        hand_input in ["Use YAML Default", "VR Headset"] and selected_hand and "vr" in hand_yaml_default.lower()
+        hand_input in ["Use YAML Default", "VR Headset"]
+        and selected_hand
+        and "vr" in hand_yaml_default.lower()
     )
 
     # Check VR status before displaying status line (only when IDLE and VR is needed)
@@ -140,7 +141,7 @@ def render_session_control(orchestrator, status, config_data):
                     unsupported = get_unsupported_hardware_robots(robot_names_for_session)
                     if unsupported:
                         for robot_name, reason in unsupported:
-                            st.toast(f"🚫 {robot_name}: {reason}", icon="⚠️")
+                            st.toast(f"{robot_name}: {reason}")
                         st.error(
                             f"Hardware mode not supported for: {', '.join(r[0] for r in unsupported)}. "
                             "These robots only have simulation adapters."
