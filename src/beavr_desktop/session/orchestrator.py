@@ -12,7 +12,7 @@ from beavr_configs.sim.protocol import DiscoveryCommand, SceneId, SimSettingsCom
 from beavr_configs.sim.schemas import SimResponse, SimServerConfig
 from beavr_configs.teleop import HandshakeCommand, TeleopPorts
 from beavr_configs.teleop.schemas import PortName, TeleopClientConfig
-from beavr_configs.teleop.vr import stop_vr_monitor, start_vr_monitor
+from beavr_configs.teleop.vr import start_vr_monitor, stop_vr_monitor
 from beavr_network.network.utils import fetch_discovery_info, wait_for_server_ready
 
 from .manager import ProcessManager
@@ -272,9 +272,11 @@ class SessionOrchestrator:
 
             # Get environment variables from running container
             cmd = [
-                "docker", "inspect", "--format",
+                "docker",
+                "inspect",
+                "--format",
                 "{{range .Config.Env}}{{println .}}{{end}}",
-                container_name
+                container_name,
             ]
             result = subprocess.run(cmd, capture_output=True, text=True, check=True)
 
@@ -835,7 +837,7 @@ class SessionOrchestrator:
         if not self._settings_client:
             return False, "Session not running"
 
-        logger.info("☁️ Requesting push to Hub")
+        logger.info("Requesting push to Hub")
         res = self._settings_client.send_command(SimSettingsCommand.PUSH_TO_HUB)
 
         if res.error:
@@ -972,6 +974,8 @@ class SessionOrchestrator:
         Returns:
             tuple: (success, message)
         """
+        # TODO: Sometimes resetting episodes makes the arm use the cached action as the first action after
+        # episode resets, we need to improve resetting, episode transition flows
         if use_handshake:
             # Map Command to HandshakeCommand
             from beavr_configs.teleop.protocol import HandshakeCommand
@@ -1018,7 +1022,7 @@ class SessionOrchestrator:
             socket.send_string(topic, zmq.SNDMORE)
             socket.send(cmd_msg)
 
-            logger.info(f"📤 Sent {command.name} command to {topic}")
+            logger.info(f"Sent {command.name} command to {topic}")
             return True, f"Sent {command.name} to teleop"
 
         except Exception as e:
@@ -1107,21 +1111,21 @@ class SessionOrchestrator:
                     coordinator.register_subscriber(server_id, config.host, config.handshake_port)
 
             if not server_ids:
-                logger.warning(f"⚠️ No components found for {command} handshake.")
+                logger.warning(f"No components found for {command} handshake.")
                 return True, f"{command} sent (no components to acknowledge)"
 
             # 4. Request acknowledgments from all components
             logger.info(
-                f"⏳ Waiting for {command} acknowledgment from {len(server_ids)} components: {', '.join(server_ids)}..."
+                f"Waiting for {command} acknowledgment from {len(server_ids)} components: {', '.join(server_ids)}..."
             )
             success = coordinator.request_acknowledgments(server_ids, timeout=timeout, ping=command.encode())
 
             if success:
-                logger.info(f"🔄 {command} command acknowledged by all components")
+                logger.info(f"{command} command acknowledged by all components")
                 return True, f"{command} acknowledged"
             else:
                 msg = f"{command} sent but acknowledgment timed out"
-                logger.warning(f"⚠️ {msg}")
+                logger.warning(f"{msg}")
                 # We return True here because the command WAS sent, and we don't want to
                 # block the entire session flow if one component is lagging.
                 return True, msg
