@@ -151,7 +151,7 @@ class SessionOrchestrator:
         self._hw_stream_server = None
         self._hw_stream_thread = None
 
-    def ensure_livekit_server(self) -> tuple[bool, str]:
+    def ensure_livekit_server(self, node_ip: str | None = None) -> tuple[bool, str]:
         """Ensure the LiveKit Docker container is running with the correct IP.
 
         This method:
@@ -159,6 +159,10 @@ class SessionOrchestrator:
         2. If running, verifies the configured IP matches the current local IP
         3. Restarts the container if IP has changed
         4. Starts a new container if not running
+
+        Args:
+            node_ip: IP to advertise to clients. If None, auto-detects the local IP.
+                     Pass the Tailscale IP here when running in remote/WiFi mode.
 
         Returns:
             Tuple of (success, message)
@@ -169,8 +173,8 @@ class SessionOrchestrator:
         from beavr_configs.network import get_local_ipv4
 
         try:
-            # Get current local IP
-            local_ip = get_local_ipv4()
+            # Get current local IP (use override if provided, e.g. Tailscale IP)
+            local_ip = node_ip or get_local_ipv4()
 
             # Get compose file path
             compose_path = self._get_livekit_compose_path()
@@ -366,12 +370,31 @@ class SessionOrchestrator:
             logger.error(f"❌ {error_msg}")
             return False, error_msg
 
+    def start_replay_script(
+        self,
+        file: str = "/tmp/beavr_keypoints.npz",
+        side: str = "right",
+    ) -> tuple[bool, str]:
+        """Start the beavr-replay script to inject recorded keypoints into the operator.
+
+        Args:
+            file: Path to the .npz recording (default: /tmp/beavr_keypoints.npz)
+            side: Hand side to replay ("right" or "left")
+
+        Returns:
+            Tuple of (success, message)
+        """
+        if not __import__("pathlib").Path(file).exists():
+            return False, f"Recording not found: {file}"
+        return self._pm.start_replay(file=file, side=side, loop=True)
+
     def start_hardware_camera_streaming(
         self,
         camera_device: int | str = 0,
         resolution: tuple[int, int] = (640, 480),
         fps: int = 30,
         stream_port: int = 8080,
+        livekit_node_ip: str | None = None,
     ) -> tuple[bool, str]:
         """Start hardware camera streaming via LiveKit.
 
@@ -380,6 +403,7 @@ class SessionOrchestrator:
             resolution: (width, height) tuple
             fps: Frames per second
             stream_port: HTTP port for the stream viewer
+            livekit_node_ip: IP to advertise via LiveKit. Pass Tailscale IP for remote mode.
 
         Returns:
             Tuple of (success, message)
@@ -388,7 +412,7 @@ class SessionOrchestrator:
 
         try:
             # Ensure LiveKit is running first
-            success, msg = self.ensure_livekit_server()
+            success, msg = self.ensure_livekit_server(node_ip=livekit_node_ip)
             if not success:
                 return False, f"LiveKit setup failed: {msg}"
 
@@ -414,14 +438,32 @@ class SessionOrchestrator:
 
             web_client_dir = importlib.resources.files("beavr_network.video.livekit.clients") / "web"
 
+            # Use reduced quality profile for remote/WiFi mode
+            if livekit_node_ip:
+                from beavr_configs.cameras import REMOTE_QUALITY
+                stream_w, stream_h, stream_fps, stream_bitrate = (
+                    REMOTE_QUALITY.width,
+                    REMOTE_QUALITY.height,
+                    REMOTE_QUALITY.fps,
+                    REMOTE_QUALITY.bitrate,
+                )
+            else:
+                stream_w, stream_h, stream_fps, stream_bitrate = (
+                    resolution[0],
+                    resolution[1],
+                    fps,
+                    8_000_000,
+                )
+
             livekit_config = LiveKitConfig(
                 livekit_url="ws://localhost:7880",
+                external_livekit_url=f"ws://{livekit_node_ip}:7880" if livekit_node_ip else None,
                 room_name="hardware-camera",
                 identity="hardware-camera",
-                width=resolution[0],
-                height=resolution[1],
-                fps=fps,
-                bitrate=8_000_000,
+                width=stream_w,
+                height=stream_h,
+                fps=stream_fps,
+                bitrate=stream_bitrate,
                 http_port=stream_port,
                 host="0.0.0.0",
                 doc_root=str(web_client_dir),
@@ -513,6 +555,7 @@ class SessionOrchestrator:
         laterality: HandSide,
         sim_config: SimServerConfig | None = None,
         teleop_config: TeleopClientConfig | None = None,
+        livekit_node_ip: str | None = None,
     ) -> tuple[bool, str]:
         """Start a complete teleop session.
 
@@ -571,7 +614,7 @@ class SessionOrchestrator:
 
                 # Step 0: If streaming is enabled, ensure LiveKit is running
                 if sim_config.enable_streaming:
-                    success, msg = self.ensure_livekit_server()
+                    success, msg = self.ensure_livekit_server(node_ip=livekit_node_ip)
                     if not success:
                         self._state = SessionState.ERROR
                         self._error_message = f"LiveKit setup failed: {msg}"
@@ -579,6 +622,8 @@ class SessionOrchestrator:
 
                 # Step 1: Start sim server
                 self._state = SessionState.STARTING_SIM
+                if livekit_node_ip:
+                    sim_config.livekit_node_ip = livekit_node_ip
                 success, msg = self._pm.start_sim(
                     scene=scene,
                     config=sim_config,
@@ -701,6 +746,10 @@ class SessionOrchestrator:
 
         # Stop in reverse order (teleop first, then sim if running)
         teleop_result = self._pm.stop("teleop")
+
+        # Stop replay script if running
+        if self._pm.is_running("replay"):
+            self._pm.stop("replay")
 
         # Only stop sim if it was actually running
         if self._pm.is_running("sim"):

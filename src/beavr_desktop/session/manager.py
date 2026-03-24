@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 import draccus
 from beavr_configs.sim.protocol import SceneId
 from beavr_configs.sim.schemas import SimServerConfig
+from beavr_configs.core.enums import InputDevice
 from beavr_configs.teleop.schemas import TeleopClientConfig
 
 logger = logging.getLogger(__name__)
@@ -232,6 +233,9 @@ class ProcessManager:
             operate=config.operate,
             robot_interface=config.robot_interface,
             enable_keyboard_broadcaster=False,  # Desktop handles keyboard input
+            input_device=InputDevice(config.input_device) if config.input_device else None,
+            remote_mode=config.remote_mode,
+            record_keypoints=config.record_keypoints,
         )
 
         # Build component configurations so we can inspect ports
@@ -300,6 +304,32 @@ class ProcessManager:
             msg = f"Failed to start {key}: {e}"
             logger.error(f"❌ {msg}")
             return False, msg
+
+    def start_replay(
+        self,
+        file: str,
+        side: str = "right",
+        loop: bool = True,
+    ) -> tuple[bool, str]:
+        """Start the beavr-replay script as a subprocess.
+
+        Args:
+            file: Path to the .npz recording file
+            side: Hand side to replay ("right" or "left")
+            loop: Whether to loop the replay indefinitely
+
+        Returns:
+            Tuple of (success, message)
+        """
+        key = "replay"
+        if self.is_running(key):
+            return False, "Replay already running"
+
+        cmd = [sys.executable, "-m", "beavr_teleop.teleop.scripts.replay_input_frames", "--file", file, "--side", side]
+        if loop:
+            cmd.append("--loop")
+
+        return self._launch(key, cmd)
 
     def stop(self, key: str, timeout: float = 5.0) -> tuple[bool, str]:
         """Stop a running process.

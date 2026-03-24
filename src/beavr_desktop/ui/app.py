@@ -54,7 +54,7 @@ with st.sidebar:
     selected_scene = task_data["selected_scene"]
     hardware_mode = task_data["mode"] == "Hardware"
     robot_data = render_robot_config(selected_scene)
-    teleop_host = render_input_config()
+    teleop_host, remote_mode, replay_mode = render_input_config()
     streaming_data = render_streaming_config(selected_scene, hardware_mode=hardware_mode)
     recording_data = render_recording_config(hardware_mode=hardware_mode)
     hub_data = render_hub_config(status, recording_data["enable_recording"])
@@ -64,6 +64,8 @@ with st.sidebar:
 config_data = {
     **robot_data,
     "teleop_host": teleop_host,
+    "remote_mode": remote_mode,
+    "replay_mode": replay_mode,
     "selected_scene": selected_scene,
     "hardware_mode": hardware_mode,
     "streaming": streaming_data,

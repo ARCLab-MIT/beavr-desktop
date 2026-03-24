@@ -79,14 +79,20 @@ def render_session_control(orchestrator, status, config_data):
     selected_hand = config_data["selected_hand"]
     hand_yaml_default = config_data["hand_yaml_default"]
     teleop_host = config_data["teleop_host"]
+    remote_mode = config_data.get("remote_mode", False)
     robot_names_for_session = config_data["robot_names"]
 
-    # Check if VR is needed
-    needs_vr = arm_input in ["Use YAML Default", "VR Headset"] and "vr" in arm_yaml_default.lower()
-    needs_vr = needs_vr or (
-        hand_input in ["Use YAML Default", "VR Headset"]
-        and selected_hand
-        and "vr" in hand_yaml_default.lower()
+    start_disabled = status.state not in (SessionState.IDLE, SessionState.ERROR)
+    replay_mode = config_data.get("replay_mode", False)
+
+    # Check if VR is needed (skipped entirely in replay mode)
+    needs_vr = not replay_mode and (
+        arm_input in ["Use YAML Default", "VR Headset"] and "vr" in arm_yaml_default.lower()
+        or (
+            hand_input in ["Use YAML Default", "VR Headset"]
+            and selected_hand
+            and "vr" in hand_yaml_default.lower()
+        )
     )
 
     # Check VR status before displaying status line (only when IDLE and VR is needed)
@@ -112,8 +118,6 @@ def render_session_control(orchestrator, status, config_data):
         color = status_colors.get(status.state, "gray")
         st.markdown(f":{color}[Status: {status.message}]")
 
-    start_disabled = status.state not in (SessionState.IDLE, SessionState.ERROR)
-
     # VR status indicator and check button
     if needs_vr and not start_disabled:
         if vr_connected:
@@ -123,6 +127,16 @@ def render_session_control(orchestrator, status, config_data):
             start_disabled = True
             if st.button("Check Connection", key="check_vr"):
                 st.rerun()
+
+    if not replay_mode:
+        record_keypoints = st.toggle(
+            "Record Keypoints",
+            value=False,
+            help="Save post-filter keypoints to /tmp/beavr_keypoints_*.npz for offline replay.",
+            disabled=start_disabled,
+        )
+    else:
+        record_keypoints = False
 
     button_col1, button_col2 = st.columns(2)
 
@@ -152,8 +166,10 @@ def render_session_control(orchestrator, status, config_data):
                     teleop_config = TeleopClientConfig(
                         host_address=teleop_host,
                         robot_interface=True,
-                        input_device="vr",
+                        input_device="none" if replay_mode else "vr",
                         sim_env=not hardware_mode,
+                        remote_mode=remote_mode,
+                        record_keypoints=record_keypoints,
                     )
 
                     # Build sim_config only for simulation mode
@@ -197,9 +213,19 @@ def render_session_control(orchestrator, status, config_data):
                         laterality=config_data["selected_laterality"],
                         sim_config=sim_config,
                         teleop_config=teleop_config,
+                        livekit_node_ip=teleop_host,
                     )
                     if success:
                         st.success(msg)
+                        # Launch replay script in any mode when replay is enabled
+                        if replay_mode:
+                            replay_ok, replay_msg = orchestrator.start_replay_script(
+                                side=config_data["selected_laterality"].name,
+                            )
+                            if replay_ok:
+                                st.info("Replay started from /tmp/beavr_keypoints.npz")
+                            else:
+                                st.warning(f"Replay script: {replay_msg}")
                         # Recording and streaming only available in simulation mode
                         if not hardware_mode:
                             r_cfg = config_data["recording"]
@@ -216,6 +242,7 @@ def render_session_control(orchestrator, status, config_data):
                                     resolution=s_cfg["stream_resolution"],
                                     fps=s_cfg["stream_fps"],
                                     stream_port=8080,
+                                    livekit_node_ip=teleop_host,
                                 )
                                 if camera_ok:
                                     st.info(f"📹 {camera_msg}")
