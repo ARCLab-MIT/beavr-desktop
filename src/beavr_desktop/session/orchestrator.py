@@ -151,6 +151,12 @@ class SessionOrchestrator:
         self._hw_stream_server = None
         self._hw_stream_thread = None
 
+        # Hardware video recording
+        self._hw_ffmpeg_proc = None
+        self._hw_recording_thread = None
+        self._hw_recording_active = False
+        self._hw_video_output_path: str | None = None
+
     def ensure_livekit_server(self, node_ip: str | None = None) -> tuple[bool, str]:
         """Ensure the LiveKit Docker container is running with the correct IP.
 
@@ -492,6 +498,102 @@ class SessionOrchestrator:
             self.stop_hardware_camera_streaming()
             return False, str(e)
 
+    def start_hardware_video_recording(
+        self,
+        output_path: str | None = None,
+        fps: int = 30,
+    ) -> tuple[bool, str]:
+        """Start recording video from the hardware camera via system ffmpeg (H.264/MP4).
+
+        Pipes raw BGR frames to ffmpeg's stdin. Uses the system ffmpeg (libx264)
+        since Python's cv2 bundles its own FFmpeg without H.264 encoder.
+
+        Shares the camera's FrameBuffer with LiveKit — non-consuming reads, no conflicts.
+        """
+        import shutil
+
+        if self._hw_camera is None:
+            return False, "No hardware camera connected — start streaming first"
+        if self._hw_recording_active:
+            return False, "Already recording"
+        if not shutil.which("ffmpeg"):
+            return False, "ffmpeg not found — run: sudo apt install ffmpeg"
+
+        import datetime
+        import subprocess
+        import threading
+
+        if output_path is None:
+            ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+            output_path = f"/tmp/beavr_video_{ts}.mp4"
+
+        w = getattr(self._hw_camera, "_config", None)
+        width = getattr(w, "width", 640) if w else 640
+        height = getattr(w, "height", 480) if w else 480
+
+        cmd = [
+            "ffmpeg", "-y",
+            "-f", "rawvideo", "-vcodec", "rawvideo",
+            "-s", f"{width}x{height}",
+            "-pix_fmt", "bgr24",
+            "-r", str(fps),
+            "-i", "pipe:0",
+            "-vcodec", "libx264", "-preset", "fast", "-crf", "23",
+            "-pix_fmt", "yuv420p",
+            output_path,
+        ]
+        try:
+            proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        except Exception as e:
+            return False, f"Failed to start ffmpeg: {e}"
+
+        self._hw_ffmpeg_proc = proc
+        self._hw_video_output_path = output_path
+        self._hw_recording_active = True
+        self._hw_recording_thread = threading.Thread(
+            target=self._hw_recording_loop,
+            daemon=True,
+            name="HardwareVideoRecorder",
+        )
+        self._hw_recording_thread.start()
+        logger.info(f"🔴 Hardware video recording → {output_path}")
+        return True, f"Recording video to {output_path}"
+
+    def stop_hardware_video_recording(self) -> None:
+        """Stop hardware video recording and finalize the MP4."""
+        self._hw_recording_active = False
+        if self._hw_recording_thread:
+            self._hw_recording_thread.join(timeout=3.0)
+            self._hw_recording_thread = None
+        proc = getattr(self, "_hw_ffmpeg_proc", None)
+        if proc:
+            try:
+                proc.stdin.close()
+                proc.wait(timeout=10.0)
+            except Exception as e:
+                logger.warning(f"ffmpeg finalization issue: {e}")
+                proc.kill()
+            self._hw_ffmpeg_proc = None
+            logger.info(f"🔴 Hardware video saved → {self._hw_video_output_path}")
+
+    def _hw_recording_loop(self) -> None:
+        """Background thread: read from shared camera buffer and pipe BGR frames to ffmpeg."""
+        import cv2
+
+        proc = self._hw_ffmpeg_proc
+        last_frame = None
+        while self._hw_recording_active:
+            frame = self._hw_camera.async_read(timeout_ms=50)
+            if frame is None or frame is last_frame:
+                continue
+            last_frame = frame
+            bgr = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
+            try:
+                proc.stdin.write(bgr.tobytes())
+            except BrokenPipeError:
+                logger.warning("ffmpeg pipe closed unexpectedly")
+                break
+
     def stop_hardware_camera_streaming(self) -> None:
         """Stop hardware camera streaming."""
         if self._hw_stream_server:
@@ -756,6 +858,9 @@ class SessionOrchestrator:
             sim_result = self._pm.stop("sim")
         else:
             sim_result = (True, "Sim not running (hardware mode)")
+
+        # Stop hardware video recording before streaming (releases writer before camera)
+        self.stop_hardware_video_recording()
 
         # Stop hardware camera streaming if running
         self.stop_hardware_camera_streaming()

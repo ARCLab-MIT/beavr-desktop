@@ -129,14 +129,23 @@ def render_session_control(orchestrator, status, config_data):
                 st.rerun()
 
     if not replay_mode:
-        record_keypoints = st.toggle(
-            "Record Keypoints",
-            value=False,
-            help="Save post-filter keypoints to /tmp/beavr_keypoints_*.npz for offline replay.",
+        recording_mode = st.radio(
+            "Recording",
+            options=["Off", "Keypoints", "Keypoints + Video"],
+            index=0,
+            horizontal=True,
             disabled=start_disabled,
+            help=(
+                "Off: no recording. "
+                "Keypoints: save post-filter hand keypoints to /tmp/beavr_keypoints_*.npz. "
+                "Keypoints + Video: also record camera stream to /tmp/beavr_video_*.mp4."
+            ),
         )
+        record_keypoints = recording_mode != "Off"
+        record_video = recording_mode == "Keypoints + Video"
     else:
         record_keypoints = False
+        record_video = False
 
     button_col1, button_col2 = st.columns(2)
 
@@ -247,6 +256,17 @@ def render_session_control(orchestrator, status, config_data):
                                 if camera_ok:
                                     st.info(f"📹 {camera_msg}")
                                     st.session_state["stream_resolution"] = s_cfg["stream_resolution"]
+                                    # Start video recording if requested
+                                    if record_video:
+                                        rec_ok, rec_msg = orchestrator.start_hardware_video_recording(
+                                            fps=s_cfg["stream_fps"],
+                                        )
+                                        if rec_ok:
+                                            st.info(f"🔴 {rec_msg}")
+                                            st.session_state["recording_session_active"] = True
+                                            st.session_state["hw_video_output_path"] = orchestrator._hw_video_output_path
+                                        else:
+                                            st.warning(f"Video recording failed: {rec_msg}")
                                 else:
                                     st.warning(f"Camera streaming failed: {camera_msg}")
                                     st.session_state["stream_resolution"] = None
