@@ -17,9 +17,9 @@ if TYPE_CHECKING:
     from beavr_configs.network.discovery import SimDiscovery
 
 import draccus
+from beavr_configs.core.enums import InputDevice
 from beavr_configs.sim.protocol import SceneId
 from beavr_configs.sim.schemas import SimServerConfig
-from beavr_configs.core.enums import InputDevice
 from beavr_configs.teleop.schemas import TeleopClientConfig
 
 logger = logging.getLogger(__name__)
@@ -325,7 +325,15 @@ class ProcessManager:
         if self.is_running(key):
             return False, "Replay already running"
 
-        cmd = [sys.executable, "-m", "beavr_teleop.teleop.scripts.replay_input_frames", "--file", file, "--side", side]
+        cmd = [
+            sys.executable,
+            "-m",
+            "beavr_teleop.teleop.scripts.replay_input_frames",
+            "--file",
+            file,
+            "--side",
+            side,
+        ]
         if loop:
             cmd.append("--loop")
 

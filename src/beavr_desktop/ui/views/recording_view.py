@@ -194,9 +194,7 @@ def render_recording_view(orchestrator, status):
 
     with rec_col1:
         if ep_state == "idle":
-            if st.button(
-                "🎬 Start Recording", use_container_width=True, type="primary", key="rec_start_btn"
-            ):
+            if st.button("🎬 Start Recording", use_container_width=True, type="primary", key="rec_start_btn"):
                 orchestrator.prepare_for_episode()
                 success, msg = orchestrator.start_recording(paused=True)
                 if success:

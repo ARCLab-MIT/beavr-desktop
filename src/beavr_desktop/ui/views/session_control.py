@@ -87,7 +87,8 @@ def render_session_control(orchestrator, status, config_data):
 
     # Check if VR is needed (skipped entirely in replay mode)
     needs_vr = not replay_mode and (
-        arm_input in ["Use YAML Default", "VR Headset"] and "vr" in arm_yaml_default.lower()
+        arm_input in ["Use YAML Default", "VR Headset"]
+        and "vr" in arm_yaml_default.lower()
         or (
             hand_input in ["Use YAML Default", "VR Headset"]
             and selected_hand
@@ -264,7 +265,9 @@ def render_session_control(orchestrator, status, config_data):
                                         if rec_ok:
                                             st.info(f"🔴 {rec_msg}")
                                             st.session_state["recording_session_active"] = True
-                                            st.session_state["hw_video_output_path"] = orchestrator._hw_video_output_path
+                                            st.session_state["hw_video_output_path"] = (
+                                                orchestrator._hw_video_output_path
+                                            )
                                         else:
                                             st.warning(f"Video recording failed: {rec_msg}")
                                 else:

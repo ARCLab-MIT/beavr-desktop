@@ -447,6 +447,7 @@ class SessionOrchestrator:
             # Use reduced quality profile for remote/WiFi mode
             if livekit_node_ip:
                 from beavr_configs.cameras import REMOTE_QUALITY
+
                 stream_w, stream_h, stream_fps, stream_bitrate = (
                     REMOTE_QUALITY.width,
                     REMOTE_QUALITY.height,
@@ -532,14 +533,28 @@ class SessionOrchestrator:
         height = getattr(w, "height", 480) if w else 480
 
         cmd = [
-            "ffmpeg", "-y",
-            "-f", "rawvideo", "-vcodec", "rawvideo",
-            "-s", f"{width}x{height}",
-            "-pix_fmt", "bgr24",
-            "-r", str(fps),
-            "-i", "pipe:0",
-            "-vcodec", "libx264", "-preset", "fast", "-crf", "23",
-            "-pix_fmt", "yuv420p",
+            "ffmpeg",
+            "-y",
+            "-f",
+            "rawvideo",
+            "-vcodec",
+            "rawvideo",
+            "-s",
+            f"{width}x{height}",
+            "-pix_fmt",
+            "bgr24",
+            "-r",
+            str(fps),
+            "-i",
+            "pipe:0",
+            "-vcodec",
+            "libx264",
+            "-preset",
+            "fast",
+            "-crf",
+            "23",
+            "-pix_fmt",
+            "yuv420p",
             output_path,
         ]
         try:
