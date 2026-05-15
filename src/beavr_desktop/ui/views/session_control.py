@@ -132,20 +132,28 @@ def render_session_control(orchestrator, status, config_data):
     if not replay_mode:
         recording_mode = st.radio(
             "Replay Capture",
-            options=["Off", "Keypoints", "Keypoints + Video"],
+            options=[
+                "Off",
+                "Keypoints",
+                "Keypoints + Trace",
+                "Keypoints + Video",
+            ],
             index=0,
             horizontal=True,
             disabled=start_disabled,
             help=(
                 "Off: no recording. "
                 "Keypoints: save post-filter hand keypoints to /tmp/beavr_keypoints_*.npz. "
+                "Trace: also save arm operator command traces to /tmp/beavr_teleop_trace_*.csv. "
                 "Keypoints + Video: also record camera stream to /tmp/beavr_video_*.mp4."
             ),
         )
         record_keypoints = recording_mode != "Off"
-        record_video = recording_mode == "Keypoints + Video"
+        record_trace = "Trace" in recording_mode
+        record_video = "Video" in recording_mode
     else:
         record_keypoints = False
+        record_trace = False
         record_video = False
 
     button_col1, button_col2 = st.columns(2)
@@ -180,6 +188,7 @@ def render_session_control(orchestrator, status, config_data):
                         sim_env=not hardware_mode,
                         remote_mode=remote_mode,
                         record_keypoints=record_keypoints,
+                        record_teleop_trace=record_trace,
                     )
 
                     # Build sim_config only for simulation mode

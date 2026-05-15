@@ -236,6 +236,7 @@ class ProcessManager:
             input_device=InputDevice(config.input_device) if config.input_device else None,
             remote_mode=config.remote_mode,
             record_keypoints=config.record_keypoints,
+            record_teleop_trace=config.record_teleop_trace,
         )
 
         # Build component configurations so we can inspect ports
