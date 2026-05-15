@@ -1,6 +1,8 @@
 import streamlit as st
 from beavr_configs.cameras.defaults import DEFAULT_PROFILE
 
+from beavr_desktop.session.hardware_streams import HardwareCameraStreamSpec
+
 
 @st.cache_data(ttl=30)  # Cache for 30 seconds to avoid repeated detection
 def _detect_cameras() -> list[dict]:
@@ -28,7 +30,57 @@ def _render_common_stream_settings():
     return res_w, res_h, stream_fps, stream_bitrate
 
 
-def render_streaming_config(selected_scene=None, hardware_mode: bool = False):
+def _render_hardware_stream_controls(orchestrator, stream_specs, livekit_node_ip: str | None) -> None:
+    """Render backend camera stream preflight controls."""
+    if orchestrator is None:
+        return
+
+    statuses = orchestrator.hardware_camera_stream_statuses()
+    col_start, col_stop = st.columns(2)
+    with col_start:
+        if st.button(
+            "Start Camera Streams",
+            disabled=not stream_specs,
+            use_container_width=True,
+            key="start_camera_streams",
+        ):
+            ok, msg = orchestrator.start_hardware_camera_streams(
+                stream_specs,
+                livekit_node_ip=livekit_node_ip,
+            )
+            if ok:
+                st.info(msg)
+                st.session_state["hardware_mode"] = True
+            else:
+                st.warning(msg)
+            st.rerun()
+
+    with col_stop:
+        if st.button(
+            "Stop Camera Streams",
+            disabled=not statuses,
+            use_container_width=True,
+            key="stop_camera_streams",
+        ):
+            orchestrator.stop_hardware_camera_streaming()
+            st.session_state["stream_resolution"] = None
+            st.rerun()
+
+    for status in statuses:
+        if status.running:
+            drop_text = f", {status.drop_count} drops" if status.drop_count else ""
+            st.markdown(f"{status.label}: :green[{status.stream_url}] ({status.fps:.1f} fps{drop_text})")
+        else:
+            detail = status.last_error or "not running"
+            st.markdown(f"{status.label}: :red[{detail}]")
+
+
+def render_streaming_config(
+    selected_scene=None,
+    hardware_mode: bool = False,
+    orchestrator=None,
+    livekit_node_ip: str | None = None,
+):
     """Render streaming and graphics settings in sidebar.
 
     Args:
@@ -49,9 +101,12 @@ def render_streaming_config(selected_scene=None, hardware_mode: bool = False):
 
     # Mode-specific defaults
     camera_device = None
+    camera_streams: list[HardwareCameraStreamSpec] = []
     stream_camera = "hardware" if hardware_mode else "overhead"
     physics_rate = 480
     use_viewer = False
+    selected_camera_infos: list[dict] = []
+    use_manual = False
 
     # Sim-only: viewer toggle when streaming disabled
     if not hardware_mode:
@@ -78,26 +133,24 @@ def render_streaming_config(selected_scene=None, hardware_mode: bool = False):
                     st.warning("No external cameras detected. Using manual device index.")
 
                 if cameras and not use_manual:
-                    # Build options: "Name (device_id)"
-                    camera_options = {f"{cam['name']} ({cam['id']})": cam["id"] for cam in cameras}
+                    camera_options = {f"{cam['name']} ({cam['id']})": cam for cam in cameras}
+                    previous_ids = set(st.session_state.get("selected_camera_ids", []))
+                    default_labels = [
+                        label for label, cam in camera_options.items() if cam["id"] in previous_ids
+                    ]
+                    if not default_labels and camera_options:
+                        default_labels = [next(iter(camera_options))]
 
-                    # Try to restore previous selection by camera ID
-                    default_index = 0
-                    prev_camera_id = st.session_state.get("selected_camera_id")
-                    if prev_camera_id is not None:
-                        for idx, (_label, cam_id) in enumerate(camera_options.items()):
-                            if cam_id == prev_camera_id:
-                                default_index = idx
-                                break
-
-                    selected = st.selectbox(
-                        "Camera",
+                    selected_labels = st.multiselect(
+                        "Cameras",
                         options=list(camera_options.keys()),
-                        index=default_index,
-                        help="Detected external cameras (built-in webcams filtered)",
+                        default=default_labels,
+                        help="Detected external cameras (metadata-only V4L2 nodes filtered)",
                     )
-                    camera_device = camera_options[selected]
-                    st.session_state.selected_camera_id = camera_device
+                    selected_camera_infos = [camera_options[label] for label in selected_labels]
+                    selected_camera_ids = [cam["id"] for cam in selected_camera_infos]
+                    st.session_state.selected_camera_ids = selected_camera_ids
+                    camera_device = selected_camera_ids[0] if selected_camera_ids else None
                 else:
                     camera_device = 0
 
@@ -117,47 +170,7 @@ def render_streaming_config(selected_scene=None, hardware_mode: bool = False):
                         help="Enter device index manually (e.g., 0, 1, 2)",
                     )
                     st.session_state.manual_camera_index = camera_device
-                    st.session_state.selected_camera_id = camera_device
-
-                # Live camera preview using WebRTC
-                if camera_device is not None:
-                    preview_on = st.toggle(
-                        "Live Preview",
-                        value=st.session_state.get("camera_preview_on", False),
-                        key="camera_preview_toggle",
-                        help="Select your camera in the browser permission dialog",
-                    )
-                    st.session_state.camera_preview_on = preview_on
-
-                    if preview_on:
-                        try:
-                            from streamlit_webrtc import WebRtcMode, webrtc_streamer
-
-                            st.info("Select your camera using the device selector in the permissions window.")
-
-                            st.markdown(
-                                """<style>
-                                .stWebrtcStreamer video { max-height: 200px; object-fit: contain; }
-                                </style>""",
-                                unsafe_allow_html=True,
-                            )
-
-                            webrtc_streamer(
-                                key=f"camera_preview_{camera_device}",
-                                mode=WebRtcMode.SENDRECV,
-                                rtc_configuration={
-                                    "iceServers": [{"urls": ["stun:stun.l.google.com:19302"]}]
-                                },
-                                media_stream_constraints={"video": True, "audio": False},
-                                desired_playing_state=True,
-                                video_html_attrs={
-                                    "autoPlay": True,
-                                    "muted": True,
-                                    "style": {"width": "100%", "max-height": "200px"},
-                                },
-                            )
-                        except ImportError as e:
-                            st.warning(f"Missing dependency: {e}")
+                    st.session_state.selected_camera_ids = [camera_device]
 
             # Sim-only: camera name selector from scene
             if not hardware_mode:
@@ -182,6 +195,33 @@ def render_streaming_config(selected_scene=None, hardware_mode: bool = False):
             # Common streaming settings
             res_w, res_h, stream_fps, stream_bitrate = _render_common_stream_settings()
 
+            if hardware_mode:
+                resolution = (int(res_w), int(res_h))
+                fps = int(stream_fps)
+                bitrate = int(stream_bitrate)
+                if use_manual and camera_device is not None:
+                    camera_streams = [
+                        HardwareCameraStreamSpec.manual(
+                            camera_device,
+                            resolution=resolution,
+                            fps=fps,
+                            bitrate=bitrate,
+                        )
+                    ]
+                else:
+                    camera_streams = [
+                        HardwareCameraStreamSpec.from_camera_info(
+                            camera,
+                            index=index,
+                            resolution=resolution,
+                            fps=fps,
+                            bitrate=bitrate,
+                        )
+                        for index, camera in enumerate(selected_camera_infos)
+                    ]
+
+                _render_hardware_stream_controls(orchestrator, camera_streams, livekit_node_ip)
+
             # Sim-only: physics rate
             if not hardware_mode:
                 physics_rate = st.number_input(
@@ -205,4 +245,5 @@ def render_streaming_config(selected_scene=None, hardware_mode: bool = False):
         "stream_bitrate": stream_bitrate,
         "physics_rate": physics_rate,
         "camera_device": camera_device,
+        "camera_streams": camera_streams,
     }

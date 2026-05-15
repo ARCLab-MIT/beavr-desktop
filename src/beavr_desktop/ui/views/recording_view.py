@@ -18,6 +18,13 @@ def _render_hardware_recording_view(orchestrator) -> None:
     st.markdown(f"🔴 **Recording** → `{output_path}`")
     st.caption("Video and keypoints are saved when you stop the session.")
 
+    recording_status = orchestrator.hardware_video_recording_status()
+    metric_col1, metric_col2 = st.columns(2)
+    with metric_col1:
+        st.metric("Recorded Frames", recording_status["frame_count"])
+    with metric_col2:
+        st.metric("Recording FPS", f"{recording_status['fps']:.1f}")
+
     res = st.session_state.get("stream_resolution", (1280, 720))
     aspect_ratio = res[1] / res[0] if res[0] > 0 else 0.5625
     stream_height = int(min(800, 1200) * aspect_ratio) + 50

@@ -3,7 +3,7 @@ import subprocess
 import streamlit as st
 
 
-def render_component_status(status, enable_streaming, hardware_mode: bool = False):
+def render_component_status(status, enable_streaming, hardware_mode: bool = False, orchestrator=None):
     """Render status indicators for various system components.
 
     Args:
@@ -35,9 +35,15 @@ def render_component_status(status, enable_streaming, hardware_mode: bool = Fals
         st.markdown(f"LiveKit Server: :{lk_color}[{lk_status}]")
 
         if not livekit_running and enable_streaming:
-            st.warning("⚠️ LiveKit Docker is not running. It will be started upon session launch.")
+            st.warning("⚠️ LiveKit Docker is not running. It will be started when camera streaming starts.")
     except Exception:
         st.error("Failed to check Docker status. Ensure Docker is installed and running.")
+
+    if hardware_mode and orchestrator is not None:
+        for stream in orchestrator.hardware_camera_stream_statuses():
+            color = "green" if stream.running else "red"
+            stream_status = f"{stream.fps:.1f} fps" if stream.running else stream.last_error or "not running"
+            st.markdown(f"{stream.label}: :{color}[{stream_status}]")
 
     st.divider()
     st.caption("Tip: Use the VR headset to control the robot hands")

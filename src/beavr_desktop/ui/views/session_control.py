@@ -190,7 +190,7 @@ def render_session_control(orchestrator, status, config_data):
                         remote_mode=remote_mode,
                         record_keypoints=record_keypoints,
                         record_teleop_trace=record_trace,
-                        video_stream=s_cfg["enable_streaming"],
+                        video_stream=s_cfg["enable_streaming"] if not hardware_mode else False,
                     )
 
                     # Build sim_config only for simulation mode
@@ -257,11 +257,8 @@ def render_session_control(orchestrator, status, config_data):
                             # Start hardware camera streaming if enabled
                             s_cfg = config_data["streaming"]
                             if s_cfg["enable_streaming"]:
-                                camera_ok, camera_msg = orchestrator.start_hardware_camera_streaming(
-                                    camera_device=s_cfg.get("camera_device", 0),
-                                    resolution=s_cfg["stream_resolution"],
-                                    fps=s_cfg["stream_fps"],
-                                    stream_port=8080,
+                                camera_ok, camera_msg = orchestrator.start_hardware_camera_streams(
+                                    s_cfg.get("camera_streams", []),
                                     livekit_node_ip=teleop_host,
                                 )
                                 if camera_ok:

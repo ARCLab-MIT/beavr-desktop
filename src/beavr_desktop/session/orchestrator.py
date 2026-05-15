@@ -1,5 +1,6 @@
 import json
 import logging
+import time
 from dataclasses import dataclass, field
 from enum import Enum
 
@@ -15,6 +16,11 @@ from beavr_configs.teleop.schemas import PortName, TeleopClientConfig
 from beavr_configs.teleop.vr import start_vr_monitor, stop_vr_monitor
 from beavr_network.network.utils import fetch_discovery_info, wait_for_server_ready
 
+from .hardware_streams import (
+    HardwareCameraStreamManager,
+    HardwareCameraStreamSpec,
+    HardwareCameraStreamStatus,
+)
 from .manager import ProcessManager
 
 logger = logging.getLogger(__name__)
@@ -146,16 +152,16 @@ class SessionOrchestrator:
         self._error_message: str | None = None
         self._settings_client: SimSettingsClient | None = None
 
-        # Hardware camera streaming (for hardware mode)
+        self._hw_streams = HardwareCameraStreamManager(self.ensure_livekit_server)
         self._hw_camera = None
-        self._hw_stream_server = None
-        self._hw_stream_thread = None
 
         # Hardware video recording
         self._hw_ffmpeg_proc = None
         self._hw_recording_thread = None
         self._hw_recording_active = False
         self._hw_video_output_path: str | None = None
+        self._hw_recorded_frame_count = 0
+        self._hw_recording_started_at: float | None = None
 
     def ensure_livekit_server(self, node_ip: str | None = None) -> tuple[bool, str]:
         """Ensure the LiveKit Docker container is running with the correct IP.
@@ -414,90 +420,38 @@ class SessionOrchestrator:
         Returns:
             Tuple of (success, message)
         """
-        import threading
+        spec = HardwareCameraStreamSpec.manual(
+            camera_device,
+            resolution=resolution,
+            fps=fps,
+        )
+        spec = HardwareCameraStreamSpec(
+            stream_id=spec.stream_id,
+            label=spec.label,
+            device=spec.device,
+            enabled=spec.enabled,
+            resolution=spec.resolution,
+            fps=spec.fps,
+            bitrate=spec.bitrate,
+            http_port=stream_port,
+            room_name="hardware-camera",
+            identity="hardware-camera",
+        )
+        return self.start_hardware_camera_streams([spec], livekit_node_ip=livekit_node_ip)
 
-        try:
-            # Ensure LiveKit is running first
-            success, msg = self.ensure_livekit_server(node_ip=livekit_node_ip)
-            if not success:
-                return False, f"LiveKit setup failed: {msg}"
+    def start_hardware_camera_streams(
+        self,
+        stream_specs: list[HardwareCameraStreamSpec],
+        livekit_node_ip: str | None = None,
+    ) -> tuple[bool, str]:
+        """Start one or more hardware camera streams independently of teleop."""
+        success, message = self._hw_streams.start_streams(stream_specs, livekit_node_ip=livekit_node_ip)
+        self._hw_camera = self._hw_streams.first_camera()
+        return success, message
 
-            # Import camera and streaming classes
-            from beavr_network.video.livekit import LiveKitConfig, LiveKitStreamServer
-            from beavr_teleop.teleop.cameras import OpenCVCamera, OpenCVCameraConfig
-
-            # Create and connect camera
-            camera_config = OpenCVCameraConfig(
-                index_or_path=camera_device,
-                width=resolution[0],
-                height=resolution[1],
-                fps=fps,
-            )
-            self._hw_camera = OpenCVCamera(camera_config)
-            self._hw_camera.connect()
-
-            # OpenCVCamera already outputs RGB by default (color_mode=ColorMode.RGB)
-            # No conversion needed - pass camera directly to LiveKit
-
-            # Create LiveKit config
-            import importlib.resources
-
-            web_client_dir = importlib.resources.files("beavr_network.video.livekit.clients") / "web"
-
-            # Use reduced quality profile for remote/WiFi mode
-            if livekit_node_ip:
-                from beavr_configs.cameras import REMOTE_QUALITY
-
-                stream_w, stream_h, stream_fps, stream_bitrate = (
-                    REMOTE_QUALITY.width,
-                    REMOTE_QUALITY.height,
-                    REMOTE_QUALITY.fps,
-                    REMOTE_QUALITY.bitrate,
-                )
-            else:
-                stream_w, stream_h, stream_fps, stream_bitrate = (
-                    resolution[0],
-                    resolution[1],
-                    fps,
-                    8_000_000,
-                )
-
-            livekit_config = LiveKitConfig(
-                livekit_url="ws://localhost:7880",
-                external_livekit_url=f"ws://{livekit_node_ip}:7880" if livekit_node_ip else None,
-                room_name="hardware-camera",
-                identity="hardware-camera",
-                width=stream_w,
-                height=stream_h,
-                fps=stream_fps,
-                bitrate=stream_bitrate,
-                http_port=stream_port,
-                host="0.0.0.0",
-                doc_root=str(web_client_dir),
-            )
-
-            # Create stream server (OpenCVCamera already outputs RGB)
-            self._hw_stream_server = LiveKitStreamServer(self._hw_camera, livekit_config)
-
-            # Start in background thread using stream() method (same pattern as sim)
-            # stream() handles its own event loop and shutdown gracefully
-            self._hw_stream_thread = threading.Thread(
-                target=self._hw_stream_server.stream,
-                name="HardwareCameraStream",
-                daemon=True,
-            )
-            self._hw_stream_thread.start()
-
-            logger.info(f"📹 Hardware camera streaming started on port {stream_port}")
-            return True, f"Hardware camera streaming on port {stream_port}"
-
-        except ImportError as e:
-            logger.error(f"Missing dependency for camera streaming: {e}")
-            return False, f"Missing dependency: {e}"
-        except Exception as e:
-            logger.exception("Failed to start hardware camera streaming")
-            self.stop_hardware_camera_streaming()
-            return False, str(e)
+    def hardware_camera_stream_statuses(self) -> list[HardwareCameraStreamStatus]:
+        """Get status for active hardware camera streams."""
+        return self._hw_streams.statuses()
 
     def start_hardware_video_recording(
         self,
@@ -513,6 +467,7 @@ class SessionOrchestrator:
         """
         import shutil
 
+        self._hw_camera = self._hw_streams.first_camera()
         if self._hw_camera is None:
             return False, "No hardware camera connected — start streaming first"
         if self._hw_recording_active:
@@ -564,6 +519,8 @@ class SessionOrchestrator:
 
         self._hw_ffmpeg_proc = proc
         self._hw_video_output_path = output_path
+        self._hw_recorded_frame_count = 0
+        self._hw_recording_started_at = time.monotonic()
         self._hw_recording_active = True
         self._hw_recording_thread = threading.Thread(
             target=self._hw_recording_loop,
@@ -590,6 +547,22 @@ class SessionOrchestrator:
                 proc.kill()
             self._hw_ffmpeg_proc = None
             logger.info(f"🔴 Hardware video saved → {self._hw_video_output_path}")
+        self._hw_recording_started_at = None
+
+    def hardware_video_recording_status(self) -> dict:
+        """Return lightweight hardware video recording progress for the UI."""
+        elapsed_s = (
+            time.monotonic() - self._hw_recording_started_at
+            if self._hw_recording_started_at is not None
+            else 0.0
+        )
+        return {
+            "active": self._hw_recording_active,
+            "output_path": self._hw_video_output_path,
+            "frame_count": self._hw_recorded_frame_count,
+            "elapsed_s": elapsed_s,
+            "fps": self._hw_recorded_frame_count / elapsed_s if elapsed_s > 0 else 0.0,
+        }
 
     def _hw_recording_loop(self) -> None:
         """Background thread: read from shared camera buffer and pipe BGR frames to ffmpeg."""
@@ -605,34 +578,15 @@ class SessionOrchestrator:
             bgr = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
             try:
                 proc.stdin.write(bgr.tobytes())
+                self._hw_recorded_frame_count += 1
             except BrokenPipeError:
                 logger.warning("ffmpeg pipe closed unexpectedly")
                 break
 
     def stop_hardware_camera_streaming(self) -> None:
         """Stop hardware camera streaming."""
-        if self._hw_stream_server:
-            try:
-                # Signal graceful shutdown (same pattern as sim mode)
-                self._hw_stream_server.request_shutdown()
-
-                # Wait for thread to finish (stream() method handles cleanup)
-                if self._hw_stream_thread and self._hw_stream_thread.is_alive():
-                    self._hw_stream_thread.join(timeout=3.0)
-                    if self._hw_stream_thread.is_alive():
-                        logger.warning("Hardware stream thread did not stop cleanly")
-            except Exception as e:
-                logger.warning(f"Error stopping stream server: {e}")
-            self._hw_stream_server = None
-
-        if self._hw_camera:
-            try:
-                self._hw_camera.disconnect()
-            except Exception as e:
-                logger.warning(f"Error disconnecting camera: {e}")
-            self._hw_camera = None
-
-        self._hw_stream_thread = None
+        self._hw_streams.stop_all()
+        self._hw_camera = None
         logger.info("📹 Hardware camera streaming stopped")
 
     @property
