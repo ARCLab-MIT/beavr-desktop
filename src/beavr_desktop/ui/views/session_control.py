@@ -181,6 +181,7 @@ def render_session_control(orchestrator, status, config_data):
                         st.stop()
 
                 with st.spinner("Starting session..."):
+                    s_cfg = config_data["streaming"]
                     teleop_config = TeleopClientConfig(
                         host_address=teleop_host,
                         robot_interface=True,
@@ -189,11 +190,11 @@ def render_session_control(orchestrator, status, config_data):
                         remote_mode=remote_mode,
                         record_keypoints=record_keypoints,
                         record_teleop_trace=record_trace,
+                        video_stream=s_cfg["enable_streaming"],
                     )
 
                     # Build sim_config only for simulation mode
                     if not hardware_mode:
-                        s_cfg = config_data["streaming"]
                         r_cfg = config_data["recording"]
                         h_cfg = config_data["hub"]
 

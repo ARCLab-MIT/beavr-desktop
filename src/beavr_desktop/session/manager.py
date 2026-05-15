@@ -237,6 +237,7 @@ class ProcessManager:
             remote_mode=config.remote_mode,
             record_keypoints=config.record_keypoints,
             record_teleop_trace=config.record_teleop_trace,
+            video_stream=config.video_stream,
         )
 
         # Build component configurations so we can inspect ports
