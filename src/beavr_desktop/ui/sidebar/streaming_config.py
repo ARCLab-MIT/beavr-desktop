@@ -6,7 +6,7 @@ from beavr_configs.cameras.defaults import DEFAULT_PROFILE
 def _detect_cameras() -> list[dict]:
     """Detect available external cameras (excludes built-in webcams)."""
     try:
-        from beavr_teleop.teleop.cameras import OpenCVCamera
+        from beavr_teleop.teleop.cameras.camera_opencv import OpenCVCamera
 
         return OpenCVCamera.find_cameras(include_builtin=False)
     except Exception:

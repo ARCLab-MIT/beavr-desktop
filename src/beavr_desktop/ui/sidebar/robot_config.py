@@ -32,7 +32,7 @@ def render_robot_config(selected_scene):
     hand_options = ["None"] + available_hands
 
     # Handle automatic defaulting when scene changes
-    if st.session_state.get("last_scene") != selected_scene:
+    if selected_scene and st.session_state.get("last_scene") != selected_scene:
         try:
             scene_yaml = load_scene_yaml(selected_scene)
             scene_robots = scene_yaml.get("robots", [])
