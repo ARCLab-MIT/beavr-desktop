@@ -131,7 +131,7 @@ def render_session_control(orchestrator, status, config_data):
 
     if not replay_mode:
         recording_mode = st.radio(
-            "Recording",
+            "Replay Capture",
             options=["Off", "Keypoints", "Keypoints + Video"],
             index=0,
             horizontal=True,

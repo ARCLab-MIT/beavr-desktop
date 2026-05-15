@@ -43,7 +43,7 @@ def render_recording_view(orchestrator, status):
         _render_hardware_recording_view(orchestrator)
         return
 
-    st.header("📺 Recording View")
+    st.header("📺 Dataset Recording")
 
     task_status = orchestrator.get_task_status()
     episode_status = orchestrator.get_episode_status()

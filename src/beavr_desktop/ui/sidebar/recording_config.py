@@ -11,7 +11,7 @@ def render_recording_config(hardware_mode: bool = False):
     It captures joint positions and camera frames.
     """
     st.divider()
-    st.subheader(" Recording Configuration")
+    st.subheader("Dataset Recording")
 
     datasets_dir = Path("./datasets")
     available_datasets = []
@@ -21,7 +21,7 @@ def render_recording_config(hardware_mode: bool = False):
             reverse=True,
         )
 
-    enable_recording = st.toggle("Enable Recording", value=False)
+    enable_recording = st.toggle("Enable Dataset Recording", value=False)
     auto_next_episode = st.toggle(
         "Auto Next Episode",
         value=True,
@@ -43,7 +43,7 @@ def render_recording_config(hardware_mode: bool = False):
     st.session_state["countdown_break"] = countdown_break
 
     resume_recording = st.toggle(
-        "Resume from Existing Dataset",
+        "Resume Dataset Recording",
         value=False,
         disabled=not enable_recording,
         help="Continue adding episodes to an existing dataset instead of creating a new one",
@@ -65,7 +65,7 @@ def render_recording_config(hardware_mode: bool = False):
         if resume_source == "Local":
             if available_datasets:
                 resume_dataset = st.selectbox(
-                    "Local Dataset to Resume",
+                    "Dataset to Resume",
                     available_datasets,
                     index=0,
                     help="Select a locally recorded dataset to continue recording to",
@@ -105,7 +105,7 @@ def render_recording_config(hardware_mode: bool = False):
         now = datetime.now()
         formatted_datetime = now.strftime("%Y-%m-%d-%H_%M_%S")
         dataset_dir = st.text_input(
-            "Dataset Directory",
+            "New Dataset Directory",
             value=f"./datasets/teleop_data_{formatted_datetime}",
             disabled=not enable_recording,
             help="Directory where LeRobot dataset will be stored",
