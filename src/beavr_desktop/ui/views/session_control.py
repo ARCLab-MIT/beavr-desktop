@@ -203,6 +203,9 @@ def render_session_control(orchestrator, status, config_data):
                             use_viewer=s_cfg["use_viewer"],
                             enable_streaming=s_cfg["enable_streaming"],
                             stream_camera=s_cfg["stream_camera"],
+                            stream_cameras=s_cfg.get("stream_cameras"),
+                            stream_port=s_cfg.get("stream_port", 8080),
+                            stream_ports=s_cfg.get("stream_ports"),
                             stream_resolution=s_cfg["stream_resolution"],
                             stream_fps=s_cfg["stream_fps"],
                             stream_bitrate=s_cfg["stream_bitrate"],
@@ -252,6 +255,10 @@ def render_session_control(orchestrator, status, config_data):
                             s_cfg = config_data["streaming"]
                             st.session_state["recording_session_active"] = r_cfg["enable_recording"]
                             st.session_state["stream_resolution"] = s_cfg["stream_resolution"]
+                            st.session_state["sim_streaming_enabled"] = s_cfg["enable_streaming"]
+                            st.session_state["sim_stream_cameras"] = s_cfg.get("stream_cameras")
+                            st.session_state["sim_stream_port"] = s_cfg.get("stream_port", 8080)
+                            st.session_state["sim_stream_ports"] = s_cfg.get("stream_ports")
                         else:
                             st.session_state["recording_session_active"] = False
                             # Start hardware camera streaming if enabled

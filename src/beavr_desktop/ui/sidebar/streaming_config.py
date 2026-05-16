@@ -30,6 +30,26 @@ def _render_common_stream_settings():
     return res_w, res_h, stream_fps, stream_bitrate
 
 
+def _render_camera_multiselect(
+    label: str,
+    options: list[str],
+    default: list[str],
+    help_text: str,
+) -> list[str]:
+    """Render a shared multi-camera selector for hardware and simulation modes."""
+    selected = st.multiselect(
+        label,
+        options=options,
+        default=default,
+        help=help_text,
+    )
+    if selected:
+        return selected
+
+    st.warning("Select at least one camera to stream.")
+    return options[:1]
+
+
 def _render_hardware_stream_controls(orchestrator, stream_specs, livekit_node_ip: str | None) -> None:
     """Render backend camera stream preflight controls."""
     if orchestrator is None:
@@ -103,6 +123,7 @@ def render_streaming_config(
     camera_device = None
     camera_streams: list[HardwareCameraStreamSpec] = []
     stream_camera = "hardware" if hardware_mode else "overhead"
+    stream_cameras: list[str] | None = None
     physics_rate = 480
     use_viewer = False
     selected_camera_infos: list[dict] = []
@@ -141,11 +162,11 @@ def render_streaming_config(
                     if not default_labels and camera_options:
                         default_labels = [next(iter(camera_options))]
 
-                    selected_labels = st.multiselect(
+                    selected_labels = _render_camera_multiselect(
                         "Cameras",
-                        options=list(camera_options.keys()),
-                        default=default_labels,
-                        help="Detected external cameras (metadata-only V4L2 nodes filtered)",
+                        list(camera_options.keys()),
+                        default_labels,
+                        "Detected external cameras (metadata-only V4L2 nodes filtered)",
                     )
                     selected_camera_infos = [camera_options[label] for label in selected_labels]
                     selected_camera_ids = [cam["id"] for cam in selected_camera_infos]
@@ -185,12 +206,14 @@ def render_streaming_config(
                     except Exception as e:
                         st.warning(f"Could not load cameras from scene: {e}")
 
-                stream_camera = st.selectbox(
-                    "Stream Camera",
-                    options=camera_options,
-                    index=0,
-                    help="Select which camera to stream to LiveKit",
+                stream_cameras = _render_camera_multiselect(
+                    "Stream Cameras",
+                    camera_options,
+                    camera_options,
+                    "Start one LiveKit stream per selected camera on 8080, 8081, ...",
                 )
+
+                stream_camera = stream_cameras[0]
 
             # Common streaming settings
             res_w, res_h, stream_fps, stream_bitrate = _render_common_stream_settings()
@@ -240,6 +263,9 @@ def render_streaming_config(
         "enable_streaming": enable_streaming,
         "use_viewer": use_viewer,
         "stream_camera": stream_camera,
+        "stream_cameras": stream_cameras,
+        "stream_port": 8080,
+        "stream_ports": None,
         "stream_resolution": (res_w, res_h),
         "stream_fps": stream_fps,
         "stream_bitrate": stream_bitrate,

@@ -49,6 +49,10 @@ class SessionInfo:
     discovery_port: int = 0
     observation_port: int = 0
     action_port: int = 0
+    streaming_enabled: bool = False
+    stream_port: int = 8080
+    stream_cameras: list[str] = field(default_factory=list)
+    stream_ports: list[int] = field(default_factory=list)
 
     @property
     def laterality_str(self) -> str:
@@ -58,6 +62,10 @@ class SessionInfo:
     @classmethod
     def from_config(cls, config: SessionConfig) -> "SessionInfo":
         """Create SessionInfo from a SessionConfig."""
+        stream_cameras = list(config.sim.stream_cameras or [])
+        if not stream_cameras and config.sim.stream_camera:
+            stream_cameras = [config.sim.stream_camera]
+
         return cls(
             robots=config.robot_names,
             scene=config.scene,
@@ -66,6 +74,10 @@ class SessionInfo:
             discovery_port=config.sim.discovery_port,
             observation_port=config.sim.observation_port,
             action_port=config.sim.action_port,
+            streaming_enabled=config.sim.enable_streaming,
+            stream_port=config.sim.stream_port,
+            stream_cameras=stream_cameras,
+            stream_ports=list(config.sim.stream_ports or []),
         )
 
 
@@ -785,12 +797,22 @@ class SessionOrchestrator:
                 self._settings_client = None
 
             # Persist session info for orphan recovery
+            session_stream_cameras: list[str] = []
+            if use_sim and sim_config.stream_cameras is not None:
+                session_stream_cameras = list(sim_config.stream_cameras)
+            elif use_sim and sim_config.stream_camera:
+                session_stream_cameras = [sim_config.stream_camera]
+
             self._pm.save_session_file(
                 {
                     "robot_names": robot_names,
                     "scene": scene.value if scene else None,
                     "laterality": laterality_str,
                     "hardware_mode": not use_sim,
+                    "streaming_enabled": bool(sim_config.enable_streaming) if use_sim else False,
+                    "stream_port": sim_config.stream_port if use_sim else 8080,
+                    "stream_cameras": session_stream_cameras,
+                    "stream_ports": list(sim_config.stream_ports or []) if use_sim else [],
                 }
             )
 
@@ -876,9 +898,15 @@ class SessionOrchestrator:
             return False, "No live processes to adopt"
 
         # Restore minimal session info
+        scene = config.get("scene")
         self._current_info = SessionInfo(
             robots=config.get("robot_names", []),
+            scene=SceneId(scene) if scene else None,
             laterality=HandSide[config.get("laterality", "right")],
+            streaming_enabled=bool(config.get("streaming_enabled", False)),
+            stream_port=int(config.get("stream_port", 8080)),
+            stream_cameras=list(config.get("stream_cameras") or []),
+            stream_ports=list(config.get("stream_ports") or []),
         )
         self._state = SessionState.RUNNING
 
