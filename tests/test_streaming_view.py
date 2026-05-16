@@ -6,7 +6,7 @@ from beavr_configs.sim.protocol import SceneId
 from beavr_configs.sim.schemas import SimServerConfig
 
 from beavr_desktop.session.orchestrator import SessionInfo
-from beavr_desktop.ui.views.streaming_view import _resolve_sim_camera_streams
+from beavr_desktop.ui.views.streaming_view import _normalize_stream_host, _resolve_sim_camera_streams
 
 
 def test_session_info_tracks_multi_stream_sim_config():
@@ -54,6 +54,7 @@ def test_resolve_sim_camera_streams_uses_sequential_ports():
             streaming_enabled=True,
             stream_cameras=["overhead", "wrist"],
             stream_port=8080,
+            stream_host=None,
             stream_ports=[],
         )
     )
@@ -68,12 +69,37 @@ def test_resolve_sim_camera_streams_uses_sequential_ports():
     ]
 
 
+def test_resolve_sim_camera_streams_uses_advertised_host():
+    status = SimpleNamespace(
+        info=SimpleNamespace(
+            streaming_enabled=True,
+            stream_cameras=["overhead", "wrist"],
+            stream_port=8080,
+            stream_host="100.103.79.98",
+            stream_ports=[],
+        )
+    )
+
+    streams = _resolve_sim_camera_streams(status)
+
+    assert [stream.stream_url for stream in streams] == [
+        "http://100.103.79.98:8080",
+        "http://100.103.79.98:8081",
+    ]
+
+
+def test_normalize_stream_host_accepts_url_values():
+    assert _normalize_stream_host("ws://100.103.79.98:7880") == "100.103.79.98"
+    assert _normalize_stream_host("0.0.0.0") == "localhost"
+
+
 def test_resolve_sim_camera_streams_uses_explicit_ports():
     status = SimpleNamespace(
         info=SimpleNamespace(
             streaming_enabled=True,
             stream_cameras=["overhead", "wrist"],
             stream_port=8080,
+            stream_host=None,
             stream_ports=[9000, 9001],
         )
     )
@@ -89,6 +115,7 @@ def test_resolve_sim_camera_streams_skips_disabled_streaming():
             streaming_enabled=False,
             stream_cameras=["overhead", "wrist"],
             stream_port=8080,
+            stream_host=None,
             stream_ports=[],
         )
     )

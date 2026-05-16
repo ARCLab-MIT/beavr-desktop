@@ -51,6 +51,7 @@ class SessionInfo:
     action_port: int = 0
     streaming_enabled: bool = False
     stream_port: int = 8080
+    stream_host: str | None = None
     stream_cameras: list[str] = field(default_factory=list)
     stream_ports: list[int] = field(default_factory=list)
 
@@ -76,6 +77,7 @@ class SessionInfo:
             action_port=config.sim.action_port,
             streaming_enabled=config.sim.enable_streaming,
             stream_port=config.sim.stream_port,
+            stream_host=config.sim.livekit_node_ip,
             stream_cameras=stream_cameras,
             stream_ports=list(config.sim.stream_ports or []),
         )
@@ -669,6 +671,8 @@ class SessionOrchestrator:
             sim_config = sim_config or SimServerConfig()
             sim_config.robot_names = robot_names
             sim_config.laterality = laterality
+            if livekit_node_ip:
+                sim_config.livekit_node_ip = livekit_node_ip
         else:
             # Hardware mode - no sim server needed
             logger.info("🔧 Hardware mode: Skipping simulation server")
@@ -705,8 +709,6 @@ class SessionOrchestrator:
 
                 # Step 1: Start sim server
                 self._state = SessionState.STARTING_SIM
-                if livekit_node_ip:
-                    sim_config.livekit_node_ip = livekit_node_ip
                 success, msg = self._pm.start_sim(
                     scene=scene,
                     config=sim_config,
@@ -811,6 +813,7 @@ class SessionOrchestrator:
                     "hardware_mode": not use_sim,
                     "streaming_enabled": bool(sim_config.enable_streaming) if use_sim else False,
                     "stream_port": sim_config.stream_port if use_sim else 8080,
+                    "stream_host": sim_config.livekit_node_ip if use_sim else None,
                     "stream_cameras": session_stream_cameras,
                     "stream_ports": list(sim_config.stream_ports or []) if use_sim else [],
                 }
@@ -905,6 +908,7 @@ class SessionOrchestrator:
             laterality=HandSide[config.get("laterality", "right")],
             streaming_enabled=bool(config.get("streaming_enabled", False)),
             stream_port=int(config.get("stream_port", 8080)),
+            stream_host=config.get("stream_host"),
             stream_cameras=list(config.get("stream_cameras") or []),
             stream_ports=list(config.get("stream_ports") or []),
         )

@@ -1,5 +1,6 @@
 import time
 from dataclasses import dataclass
+from urllib.parse import urlparse
 
 import streamlit as st
 
@@ -13,12 +14,30 @@ class SimCameraStreamStatus:
     label: str
     device: str
     http_port: int
+    stream_host: str | None = None
     running: bool = True
     last_error: str | None = None
 
     @property
     def stream_url(self) -> str:
-        return f"http://localhost:{self.http_port}"
+        host = _normalize_stream_host(self.stream_host)
+        return f"http://{host}:{self.http_port}"
+
+
+def _normalize_stream_host(stream_host: str | None) -> str:
+    if not stream_host:
+        return "localhost"
+
+    host = stream_host.strip()
+    if "://" in host:
+        parsed = urlparse(host)
+        host = parsed.hostname or host
+    else:
+        host = host.split(":", 1)[0]
+
+    if host in {"", "0.0.0.0", "127.0.0.1"}:
+        return "localhost"
+    return host
 
 
 def _stream_session_key(stream_id: str) -> int:
@@ -138,6 +157,7 @@ def _resolve_sim_camera_streams(status) -> list[SimCameraStreamStatus]:
 
     stream_port_value = getattr(info, "stream_port", None) or st.session_state.get("sim_stream_port") or 8080
     stream_port = int(stream_port_value)
+    stream_host = getattr(info, "stream_host", None) or st.session_state.get("sim_stream_host")
     configured_ports = getattr(info, "stream_ports", None)
     if configured_ports is None:
         configured_ports = st.session_state.get("sim_stream_ports")
@@ -151,6 +171,7 @@ def _resolve_sim_camera_streams(status) -> list[SimCameraStreamStatus]:
             label=camera_name,
             device=f":{port}",
             http_port=int(port),
+            stream_host=stream_host,
         )
         for camera_name, port in zip(camera_names, ports, strict=True)
     ]
