@@ -470,7 +470,9 @@ class HardwareCameraStreamManager:
             logger.info(
                 "Hardware camera multi-stream started: ids=%s ports=%s",
                 ",".join(runtime.group_stream_ids),
-                ",".join(str(self._streams[stream_id].spec.http_port) for stream_id in runtime.group_stream_ids),
+                ",".join(
+                    str(self._streams[stream_id].spec.http_port) for stream_id in runtime.group_stream_ids
+                ),
             )
             return True, "; ".join(f"{spec.label} streaming on port {spec.http_port}" for spec in specs)
         except Exception as exc:

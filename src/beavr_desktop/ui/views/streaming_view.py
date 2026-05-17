@@ -44,7 +44,9 @@ def _stream_url_for_port(http_port: int, stream_host: str | None = None) -> str:
     return f"http://{host}:{int(http_port)}"
 
 
-def _resolve_hardware_camera_streams(statuses: list, stream_host: str | None = None) -> list[SimCameraStreamStatus]:
+def _resolve_hardware_camera_streams(
+    statuses: list, stream_host: str | None = None
+) -> list[SimCameraStreamStatus]:
     return [
         SimCameraStreamStatus(
             stream_id=status.stream_id,
