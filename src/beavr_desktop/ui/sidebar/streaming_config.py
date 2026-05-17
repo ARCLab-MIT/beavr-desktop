@@ -2,6 +2,7 @@ import streamlit as st
 from beavr_configs.cameras.defaults import DEFAULT_PROFILE
 
 from beavr_desktop.session.hardware_streams import HardwareCameraStreamSpec
+from beavr_desktop.ui.views.streaming_view import _stream_url_for_port
 
 
 @st.cache_data(ttl=30)  # Cache for 30 seconds to avoid repeated detection
@@ -71,6 +72,7 @@ def _render_hardware_stream_controls(orchestrator, stream_specs, livekit_node_ip
             if ok:
                 st.info(msg)
                 st.session_state["hardware_mode"] = True
+                st.session_state["hardware_stream_host"] = livekit_node_ip
             else:
                 st.warning(msg)
             st.rerun()
@@ -84,12 +86,14 @@ def _render_hardware_stream_controls(orchestrator, stream_specs, livekit_node_ip
         ):
             orchestrator.stop_hardware_camera_streaming()
             st.session_state["stream_resolution"] = None
+            st.session_state.pop("hardware_stream_host", None)
             st.rerun()
 
     for status in statuses:
         if status.running:
             drop_text = f", {status.drop_count} drops" if status.drop_count else ""
-            st.markdown(f"{status.label}: :green[{status.stream_url}] ({status.fps:.1f} fps{drop_text})")
+            stream_url = _stream_url_for_port(status.http_port, livekit_node_ip)
+            st.markdown(f"{status.label}: :green[{stream_url}] ({status.fps:.1f} fps{drop_text})")
         else:
             detail = status.last_error or "not running"
             st.markdown(f"{status.label}: :red[{detail}]")

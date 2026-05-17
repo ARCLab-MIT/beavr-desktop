@@ -20,8 +20,7 @@ class SimCameraStreamStatus:
 
     @property
     def stream_url(self) -> str:
-        host = _normalize_stream_host(self.stream_host)
-        return f"http://{host}:{self.http_port}"
+        return _stream_url_for_port(self.http_port, self.stream_host)
 
 
 def _normalize_stream_host(stream_host: str | None) -> str:
@@ -38,6 +37,26 @@ def _normalize_stream_host(stream_host: str | None) -> str:
     if host in {"", "0.0.0.0", "127.0.0.1"}:
         return "localhost"
     return host
+
+
+def _stream_url_for_port(http_port: int, stream_host: str | None = None) -> str:
+    host = _normalize_stream_host(stream_host)
+    return f"http://{host}:{int(http_port)}"
+
+
+def _resolve_hardware_camera_streams(statuses: list, stream_host: str | None = None) -> list[SimCameraStreamStatus]:
+    return [
+        SimCameraStreamStatus(
+            stream_id=status.stream_id,
+            label=status.label,
+            device=str(status.device),
+            http_port=int(status.http_port),
+            stream_host=stream_host,
+            running=status.running,
+            last_error=status.last_error,
+        )
+        for status in statuses
+    ]
 
 
 def _stream_session_key(stream_id: str) -> int:
@@ -182,9 +201,10 @@ def render_streaming_view(orchestrator, status, hardware_mode: bool = False):
     if hardware_mode:
         statuses = orchestrator.hardware_camera_stream_statuses()
         if statuses and not st.session_state.get("recording_session_active"):
+            stream_host = st.session_state.get("hardware_stream_host")
             _render_camera_carousel(
                 "📺 Hardware Cameras",
-                statuses,
+                _resolve_hardware_camera_streams(statuses, stream_host),
                 window_key="hardware_camera_start_index",
                 prev_key="hardware_camera_prev",
                 next_key="hardware_camera_next",

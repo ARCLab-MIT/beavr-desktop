@@ -33,14 +33,35 @@ class _FakeServer:
         self._stop_event.set()
 
 
-def _fake_runtime(spec):
+def _fake_runtime(spec, *, group_stream_ids=()):
     stop_event = threading.Event()
     return SimpleNamespace(
         spec=spec,
         camera=_FakeCamera(),
         server=_FakeServer(stop_event),
         thread=threading.Thread(target=stop_event.wait, daemon=True),
+        group_stream_ids=group_stream_ids,
+        group_cameras=(),
     )
+
+
+def _fake_multi_runtime(specs):
+    stop_event = threading.Event()
+    server = _FakeServer(stop_event)
+    thread = threading.Thread(target=stop_event.wait, daemon=True)
+    group_stream_ids = tuple(spec.stream_id for spec in specs)
+    runtimes = [
+        SimpleNamespace(
+            spec=spec,
+            camera=_FakeCamera(),
+            server=server,
+            thread=thread,
+            group_stream_ids=group_stream_ids,
+            group_cameras=(),
+        )
+        for spec in specs
+    ]
+    return runtimes[0], runtimes
 
 
 def test_hardware_camera_stream_spec_from_camera_info():
@@ -56,6 +77,15 @@ def test_hardware_camera_stream_spec_from_camera_info():
     assert spec.http_port == DEFAULT_HARDWARE_STREAM_PORT + 2
     assert spec.resolved_room_name == "anker-powerconf-c200-dev-video6"
     assert spec.bitrate == 4_000_000
+
+
+def test_livekit_track_names_include_device_for_same_model_cameras():
+    first = hardware_streams._make_track_name("Anker PowerConf C200", "/dev/video6", 0)
+    second = hardware_streams._make_track_name("Anker PowerConf C200", "/dev/video9", 1)
+
+    assert first != second
+    assert first == "camera-anker-powerconf-c200-dev-video6-0"
+    assert second == "camera-anker-powerconf-c200-dev-video9-1"
 
 
 def test_hardware_stream_manager_starts_and_stops_stream(monkeypatch):
@@ -74,6 +104,7 @@ def test_hardware_stream_manager_starts_and_stops_stream(monkeypatch):
     assert status.device == "/dev/video6"
     assert status.running
     assert status.frame_count == 12
+    assert manager.active_cameras()[0][0] == spec
 
     manager.stop_all()
     assert manager.statuses() == []
@@ -113,19 +144,21 @@ def test_hardware_stream_manager_attempts_all_selected_streams(monkeypatch):
         index=2,
     )
 
-    def create_runtime(spec, livekit_node_ip):
-        if spec.stream_id == second.stream_id:
-            raise RuntimeError("capture device busy")
-        return _fake_runtime(spec)
-
     monkeypatch.setattr(hardware_streams, "_is_port_available", lambda port: True)
     monkeypatch.setattr(hardware_streams, "_wait_for_http_ready", lambda port: True)
-    monkeypatch.setattr(manager, "_create_runtime", create_runtime)
+
+    def create_multi_runtime(specs, livekit_node_ip):
+        primary, runtimes = _fake_multi_runtime(specs)
+        for runtime in runtimes:
+            manager._streams[runtime.spec.stream_id] = runtime
+        return primary
+
+    monkeypatch.setattr(manager, "_create_multi_runtime", create_multi_runtime)
 
     ok, message = manager.start_streams([first, second, third])
 
-    assert not ok
-    assert "Started 2/3" in message
+    assert ok
+    assert "RealSense RGB streaming on port 8080" in message
 
     statuses = manager.statuses()
     assert [status.stream_id for status in statuses] == [
@@ -133,8 +166,35 @@ def test_hardware_stream_manager_attempts_all_selected_streams(monkeypatch):
         second.stream_id,
         third.stream_id,
     ]
-    assert [status.running for status in statuses] == [True, False, True]
-    assert statuses[1].last_error == "capture device busy"
+    assert [status.running for status in statuses] == [True, True, True]
 
     manager.stop_all()
     assert manager.statuses() == []
+
+
+def test_hardware_stream_manager_multi_stream_failure_is_all_or_nothing(monkeypatch):
+    manager = HardwareCameraStreamManager(lambda node_ip: (True, "ok"))
+    first = HardwareCameraStreamSpec.from_camera_info(
+        {"name": "RealSense RGB", "id": "/dev/video0"},
+        index=0,
+    )
+    second = HardwareCameraStreamSpec.from_camera_info(
+        {"name": "RealSense Depth", "id": "/dev/video2"},
+        index=1,
+    )
+
+    monkeypatch.setattr(hardware_streams, "_is_port_available", lambda port: True)
+    monkeypatch.setattr(hardware_streams, "_wait_for_http_ready", lambda port: True)
+    monkeypatch.setattr(
+        manager,
+        "_create_multi_runtime",
+        lambda specs, livekit_node_ip: (_ for _ in ()).throw(RuntimeError("capture device busy")),
+    )
+
+    ok, message = manager.start_streams([first, second])
+
+    assert not ok
+    assert message == "capture device busy"
+    statuses = manager.statuses()
+    assert [status.running for status in statuses] == [False, False]
+    assert [status.last_error for status in statuses] == ["capture device busy", "capture device busy"]

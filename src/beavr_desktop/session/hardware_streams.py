@@ -123,6 +123,8 @@ class _HardwareCameraRuntime:
     camera: Any
     server: Any
     thread: threading.Thread
+    group_stream_ids: tuple[str, ...] = ()
+    group_cameras: tuple[Any, ...] = ()
 
 
 class HardwareCameraStreamManager:
@@ -150,6 +152,15 @@ class HardwareCameraStreamManager:
                 return runtime.camera
         return None
 
+    def active_cameras(self) -> list[tuple[HardwareCameraStreamSpec, Any]]:
+        """Return active cameras in user-selected stream order."""
+        cameras: list[tuple[HardwareCameraStreamSpec, Any]] = []
+        for stream_id in self._known_specs:
+            runtime = self._streams.get(stream_id)
+            if runtime is not None and runtime.thread.is_alive():
+                cameras.append((runtime.spec, runtime.camera))
+        return cameras
+
     def start_streams(
         self,
         specs: list[HardwareCameraStreamSpec],
@@ -168,6 +179,9 @@ class HardwareCameraStreamManager:
             if stream_id not in selected_ids:
                 self._known_specs.pop(stream_id, None)
                 self._last_errors.pop(stream_id, None)
+
+        if len(enabled_specs) > 1:
+            return self._start_multi_streams(enabled_specs, livekit_node_ip=livekit_node_ip)
 
         messages: list[str] = []
         failures: list[str] = []
@@ -265,14 +279,22 @@ class HardwareCameraStreamManager:
     def stop_stream(self, stream_id: str) -> None:
         runtime = self._streams.pop(stream_id, None)
         if runtime is not None:
+            for grouped_stream_id in runtime.group_stream_ids or (stream_id,):
+                if grouped_stream_id != stream_id:
+                    self._streams.pop(grouped_stream_id, None)
+                self._known_specs.pop(grouped_stream_id, None)
+                self._last_errors.pop(grouped_stream_id, None)
             self._stop_runtime(runtime)
-        self._known_specs.pop(stream_id, None)
-        self._last_errors.pop(stream_id, None)
+        else:
+            self._known_specs.pop(stream_id, None)
+            self._last_errors.pop(stream_id, None)
 
     def stop_all(self) -> None:
+        stopped_servers: set[int] = set()
         for stream_id in list(self._streams):
             runtime = self._streams.pop(stream_id, None)
-            if runtime is not None:
+            if runtime is not None and id(runtime.server) not in stopped_servers:
+                stopped_servers.add(id(runtime.server))
                 self._stop_runtime(runtime)
         self._known_specs.clear()
         self._last_errors.clear()
@@ -356,6 +378,191 @@ class HardwareCameraStreamManager:
         )
         return _HardwareCameraRuntime(spec=spec, camera=camera, server=server, thread=thread)
 
+    def _start_multi_streams(
+        self,
+        specs: list[HardwareCameraStreamSpec],
+        *,
+        livekit_node_ip: str | None,
+    ) -> tuple[bool, str]:
+        for spec in specs:
+            self._known_specs[spec.stream_id] = spec
+
+        all_already_running = all(
+            spec.stream_id in self._streams
+            and self._streams[spec.stream_id].thread.is_alive()
+            and self._streams[spec.stream_id].spec == spec
+            for spec in specs
+        )
+        if all_already_running:
+            return True, "; ".join(
+                f"{spec.label} already streaming on port {spec.http_port}" for spec in specs
+            )
+
+        stopped_servers: set[int] = set()
+        for spec in specs:
+            existing = self._streams.pop(spec.stream_id, None)
+            if existing is not None and id(existing.server) not in stopped_servers:
+                stopped_servers.add(id(existing.server))
+                self._stop_runtime(existing)
+
+        for spec in specs:
+            if self._port_in_use_by_other_stream(spec):
+                message = f"Port {spec.http_port} is already assigned to another camera stream"
+                self._last_errors[spec.stream_id] = message
+                return False, message
+        ports = [spec.http_port for spec in specs]
+        if len(set(ports)) != len(ports):
+            message = f"Hardware camera stream ports must be unique: {ports}"
+            for spec in specs:
+                self._last_errors[spec.stream_id] = message
+            return False, message
+
+        for spec in specs:
+            if not _is_port_available(spec.http_port):
+                message = f"Port {spec.http_port} is already in use"
+                self._last_errors[spec.stream_id] = message
+                return False, message
+
+        success, message = self._ensure_livekit_server(livekit_node_ip)
+        if not success:
+            for spec in specs:
+                self._last_errors[spec.stream_id] = message
+            return False, f"LiveKit setup failed: {message}"
+
+        runtime: _HardwareCameraRuntime | None = None
+        try:
+            runtime = self._create_multi_runtime(specs, livekit_node_ip)
+            runtime.thread.start()
+
+            for spec in specs:
+                if not _wait_for_http_ready(spec.http_port):
+                    self._stop_runtime(runtime)
+                    for stream_id in runtime.group_stream_ids:
+                        self._streams.pop(stream_id, None)
+                    message = f"{spec.label} stream did not become ready on port {spec.http_port}"
+                    self._last_errors[spec.stream_id] = message
+                    return False, message
+
+            if not runtime.thread.is_alive():
+                self._stop_runtime(runtime)
+                for stream_id in runtime.group_stream_ids:
+                    self._streams.pop(stream_id, None)
+                message = "Hardware camera stream exited during startup"
+                for spec in specs:
+                    self._last_errors[spec.stream_id] = message
+                return False, message
+
+            for stream_id in runtime.group_stream_ids:
+                stream_runtime = self._streams.get(stream_id)
+                camera = stream_runtime.camera if stream_runtime is not None else None
+                if not _wait_for_first_frame(camera):
+                    self._stop_runtime(runtime)
+                    for grouped_stream_id in runtime.group_stream_ids:
+                        self._streams.pop(grouped_stream_id, None)
+                    spec = self._known_specs[stream_id]
+                    message = f"{spec.label} opened but did not publish frames"
+                    self._last_errors[stream_id] = message
+                    return False, message
+
+            for stream_id in runtime.group_stream_ids:
+                self._last_errors.pop(stream_id, None)
+
+            logger.info(
+                "Hardware camera multi-stream started: ids=%s ports=%s",
+                ",".join(runtime.group_stream_ids),
+                ",".join(str(self._streams[stream_id].spec.http_port) for stream_id in runtime.group_stream_ids),
+            )
+            return True, "; ".join(f"{spec.label} streaming on port {spec.http_port}" for spec in specs)
+        except Exception as exc:
+            message = str(exc)
+            for spec in specs:
+                self._last_errors[spec.stream_id] = message
+            logger.exception("Failed to start hardware camera multi-stream")
+            if runtime is not None:
+                self._stop_runtime(runtime)
+                for stream_id in runtime.group_stream_ids:
+                    self._streams.pop(stream_id, None)
+            return False, message
+
+    def _create_multi_runtime(
+        self,
+        specs: list[HardwareCameraStreamSpec],
+        livekit_node_ip: str | None,
+    ) -> _HardwareCameraRuntime:
+        import importlib.resources
+
+        from beavr_network.video.livekit import LiveKitCameraStream, LiveKitConfig, LiveKitMultiStreamServer
+        from beavr_teleop.teleop.cameras import OpenCVCamera, OpenCVCameraConfig
+
+        cameras: list[Any] = []
+        streams: list[LiveKitCameraStream] = []
+        web_client_dir = importlib.resources.files("beavr_network.video.livekit.clients") / "web"
+        group_stream_ids = tuple(spec.stream_id for spec in specs)
+        room_name = f"hardware-{specs[0].http_port}-multi"
+
+        try:
+            for index, spec in enumerate(specs):
+                camera_config = OpenCVCameraConfig(
+                    index_or_path=spec.device,
+                    width=spec.resolution[0],
+                    height=spec.resolution[1],
+                    fps=spec.fps,
+                )
+                camera = OpenCVCamera(camera_config)
+                camera.connect()
+                cameras.append(camera)
+                stream_width = int(getattr(camera, "width", spec.resolution[0]) or spec.resolution[0])
+                stream_height = int(getattr(camera, "height", spec.resolution[1]) or spec.resolution[1])
+                livekit_config = LiveKitConfig(
+                    livekit_url="ws://localhost:7880",
+                    external_livekit_url=f"ws://{livekit_node_ip}:7880" if livekit_node_ip else None,
+                    room_name=room_name,
+                    identity="hardware-camera-publisher",
+                    width=stream_width,
+                    height=stream_height,
+                    fps=spec.fps,
+                    bitrate=spec.bitrate,
+                    http_port=spec.http_port,
+                    host="0.0.0.0",
+                    doc_root=str(web_client_dir),
+                    track_name=_make_track_name(spec.label, spec.device, index),
+                )
+                streams.append(LiveKitCameraStream(camera, livekit_config))
+        except Exception:
+            for camera in cameras:
+                try:
+                    camera.disconnect()
+                except Exception:
+                    pass
+            raise
+
+        server = LiveKitMultiStreamServer(streams)
+        thread = threading.Thread(
+            target=server.stream,
+            name="HardwareCameraMultiStream",
+            daemon=True,
+        )
+
+        primary = _HardwareCameraRuntime(
+            spec=specs[0],
+            camera=cameras[0],
+            server=server,
+            thread=thread,
+            group_stream_ids=group_stream_ids,
+            group_cameras=tuple(cameras),
+        )
+        self._streams[specs[0].stream_id] = primary
+        for spec, camera in zip(specs[1:], cameras[1:], strict=True):
+            self._streams[spec.stream_id] = _HardwareCameraRuntime(
+                spec=spec,
+                camera=camera,
+                server=server,
+                thread=thread,
+                group_stream_ids=group_stream_ids,
+                group_cameras=tuple(cameras),
+            )
+        return primary
+
     def _stop_runtime(self, runtime: _HardwareCameraRuntime) -> None:
         try:
             runtime.server.request_shutdown()
@@ -366,16 +573,28 @@ class HardwareCameraStreamManager:
         except Exception as exc:
             logger.warning("Error stopping hardware stream server %s: %s", runtime.spec.stream_id, exc)
 
-        try:
-            runtime.camera.disconnect()
-        except Exception as exc:
-            logger.warning("Error disconnecting hardware camera %s: %s", runtime.spec.stream_id, exc)
+        disconnected_cameras: set[int] = set()
+        cameras = runtime.group_cameras or (runtime.camera,)
+        for camera in cameras:
+            if id(camera) in disconnected_cameras:
+                continue
+            disconnected_cameras.add(id(camera))
+            try:
+                camera.disconnect()
+            except Exception as exc:
+                logger.warning("Error disconnecting hardware camera %s: %s", runtime.spec.stream_id, exc)
 
     def _port_in_use_by_other_stream(self, spec: HardwareCameraStreamSpec) -> bool:
         for stream_id, runtime in self._streams.items():
             if stream_id != spec.stream_id and runtime.spec.http_port == spec.http_port:
                 return True
         return False
+
+
+def _make_track_name(label: str | None, device: int | str, index: int) -> str:
+    raw = f"{label or 'camera'}-{device}-{index}"
+    slug = re.sub(r"[^a-z0-9]+", "-", raw.lower()).strip("-")
+    return f"camera-{slug or index}"
 
 
 def _is_port_available(port: int) -> bool:

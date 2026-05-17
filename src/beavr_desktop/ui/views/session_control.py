@@ -182,6 +182,8 @@ def render_session_control(orchestrator, status, config_data):
 
                 with st.spinner("Starting session..."):
                     s_cfg = config_data["streaming"]
+                    r_cfg = config_data["recording"]
+                    h_cfg = config_data["hub"]
                     teleop_config = TeleopClientConfig(
                         host_address=teleop_host,
                         robot_interface=True,
@@ -195,9 +197,6 @@ def render_session_control(orchestrator, status, config_data):
 
                     # Build sim_config only for simulation mode
                     if not hardware_mode:
-                        r_cfg = config_data["recording"]
-                        h_cfg = config_data["hub"]
-
                         sim_config = SimServerConfig(
                             physics_rate=s_cfg["physics_rate"],
                             use_viewer=s_cfg["use_viewer"],
@@ -263,6 +262,7 @@ def render_session_control(orchestrator, status, config_data):
                             st.session_state["recording_session_active"] = False
                             # Start hardware camera streaming if enabled
                             s_cfg = config_data["streaming"]
+                            camera_failed = False
                             if s_cfg["enable_streaming"]:
                                 camera_ok, camera_msg = orchestrator.start_hardware_camera_streams(
                                     s_cfg.get("camera_streams", []),
@@ -271,6 +271,7 @@ def render_session_control(orchestrator, status, config_data):
                                 if camera_ok:
                                     st.info(f"📹 {camera_msg}")
                                     st.session_state["stream_resolution"] = s_cfg["stream_resolution"]
+                                    st.session_state["hardware_stream_host"] = teleop_host
                                     # Start video recording if requested
                                     if record_video:
                                         rec_ok, rec_msg = orchestrator.start_hardware_video_recording(
@@ -285,10 +286,42 @@ def render_session_control(orchestrator, status, config_data):
                                         else:
                                             st.warning(f"Video recording failed: {rec_msg}")
                                 else:
+                                    camera_failed = True
                                     st.warning(f"Camera streaming failed: {camera_msg}")
                                     st.session_state["stream_resolution"] = None
                             else:
                                 st.session_state["stream_resolution"] = None
+
+                            if r_cfg["enable_recording"]:
+                                if camera_failed:
+                                    st.error("Dataset recording not started because camera streams failed.")
+                                else:
+                                    dataset_dir = (
+                                        r_cfg["resume_dataset_path"]
+                                        if r_cfg["resume_recording"]
+                                        else r_cfg["dataset_dir"]
+                                    )
+                                    repo_id = (
+                                        r_cfg["resume_repo_id"]
+                                        if r_cfg["resume_source"] == "HF Hub"
+                                        else h_cfg["hf_repo_id"]
+                                    )
+                                    dataset_ok, dataset_msg = orchestrator.start_hardware_dataset_recording(
+                                        dataset_dir=dataset_dir,
+                                        robot_names=robot_names_for_session,
+                                        laterality=config_data["selected_laterality"],
+                                        fps=s_cfg["stream_fps"],
+                                        repo_id=repo_id or None,
+                                        resume=r_cfg["resume_recording"],
+                                        teleop_host=teleop_host,
+                                        input_device=teleop_config.input_device,
+                                    )
+                                    if dataset_ok:
+                                        st.info(f"📼 {dataset_msg}")
+                                        st.session_state["recording_session_active"] = True
+                                        st.session_state["hw_dataset_output_path"] = dataset_dir
+                                    else:
+                                        st.error(f"Dataset recording failed: {dataset_msg}")
                         st.session_state["session_mobile_robot"] = config_data["selected_mobile"]
                         st.session_state["hardware_mode"] = hardware_mode
                         if config_data["selected_mobile"]:

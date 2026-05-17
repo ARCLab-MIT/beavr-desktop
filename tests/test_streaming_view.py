@@ -6,7 +6,12 @@ from beavr_configs.sim.protocol import SceneId
 from beavr_configs.sim.schemas import SimServerConfig
 
 from beavr_desktop.session.orchestrator import SessionInfo
-from beavr_desktop.ui.views.streaming_view import _normalize_stream_host, _resolve_sim_camera_streams
+from beavr_desktop.ui.views.streaming_view import (
+    _normalize_stream_host,
+    _resolve_hardware_camera_streams,
+    _resolve_sim_camera_streams,
+    _stream_url_for_port,
+)
 
 
 def test_session_info_tracks_multi_stream_sim_config():
@@ -91,6 +96,39 @@ def test_resolve_sim_camera_streams_uses_advertised_host():
 def test_normalize_stream_host_accepts_url_values():
     assert _normalize_stream_host("ws://100.103.79.98:7880") == "100.103.79.98"
     assert _normalize_stream_host("0.0.0.0") == "localhost"
+
+
+def test_stream_url_for_port_uses_advertised_host():
+    assert _stream_url_for_port(8080, "100.103.79.98") == "http://100.103.79.98:8080"
+    assert _stream_url_for_port(8080, None) == "http://localhost:8080"
+
+
+def test_resolve_hardware_camera_streams_uses_advertised_host():
+    statuses = [
+        SimpleNamespace(
+            stream_id="camera-0",
+            label="Camera 0",
+            device="/dev/video0",
+            http_port=8080,
+            running=True,
+            last_error=None,
+        ),
+        SimpleNamespace(
+            stream_id="camera-1",
+            label="Camera 1",
+            device="/dev/video1",
+            http_port=8081,
+            running=True,
+            last_error=None,
+        ),
+    ]
+
+    streams = _resolve_hardware_camera_streams(statuses, "100.103.79.98")
+
+    assert [stream.stream_url for stream in streams] == [
+        "http://100.103.79.98:8080",
+        "http://100.103.79.98:8081",
+    ]
 
 
 def test_resolve_sim_camera_streams_uses_explicit_ports():

@@ -6,29 +6,47 @@ from beavr_configs.sim.schemas import RuleInfoKey
 
 from beavr_desktop.session.orchestrator import SessionState
 from beavr_desktop.ui.components.keyboard_panel import get_broadcaster_from_session, render_keyboard_panel
+from beavr_desktop.ui.views.streaming_view import _stream_url_for_port
 
 logger = logging.getLogger(__name__)
 
 
 def _render_hardware_recording_view(orchestrator) -> None:
-    """Simplified recording panel for hardware mode — stream + recording indicator."""
+    """Simplified recording panel for hardware mode."""
     st.header("📺 Hardware Recording")
 
-    output_path = st.session_state.get("hw_video_output_path", "unknown")
-    st.markdown(f"🔴 **Recording** → `{output_path}`")
-    st.caption("Video and keypoints are saved when you stop the session.")
+    dataset_status = orchestrator.hardware_dataset_recording_status()
+    video_status = orchestrator.hardware_video_recording_status()
 
-    recording_status = orchestrator.hardware_video_recording_status()
-    metric_col1, metric_col2 = st.columns(2)
-    with metric_col1:
-        st.metric("Recorded Frames", recording_status["frame_count"])
-    with metric_col2:
-        st.metric("Recording FPS", f"{recording_status['fps']:.1f}")
+    if dataset_status["active"]:
+        st.markdown(f"🔴 **LeRobot Dataset** → `{dataset_status['dataset_dir']}`")
+        d_col1, d_col2, d_col3, d_col4 = st.columns(4)
+        with d_col1:
+            st.metric("Dataset Frames", dataset_status["frame_count"])
+        with d_col2:
+            st.metric("Dataset FPS", f"{dataset_status['fps']:.1f}")
+        with d_col3:
+            st.metric("Skipped", dataset_status["skipped_frame_count"])
+        with d_col4:
+            st.metric("Queue", dataset_status["queue_size"])
+        if dataset_status["last_error"]:
+            st.warning(dataset_status["last_error"])
+
+    if video_status["active"]:
+        output_path = st.session_state.get("hw_video_output_path") or video_status["output_path"]
+        st.markdown(f"🔴 **Replay Video** → `{output_path}`")
+        v_col1, v_col2 = st.columns(2)
+        with v_col1:
+            st.metric("Video Frames", video_status["frame_count"])
+        with v_col2:
+            st.metric("Video FPS", f"{video_status['fps']:.1f}")
+
+    st.caption("Hardware recordings are finalized when you stop the session.")
 
     res = st.session_state.get("stream_resolution", (1280, 720))
     aspect_ratio = res[1] / res[0] if res[0] > 0 else 0.5625
     stream_height = int(min(800, 1200) * aspect_ratio) + 50
-    stream_url = "http://localhost:8080"
+    stream_url = _stream_url_for_port(8080, st.session_state.get("hardware_stream_host"))
     st.components.v1.iframe(stream_url, height=stream_height, scrolling=False)
 
     if st.session_state.get("session_mobile_robot"):
@@ -144,7 +162,14 @@ def render_recording_view(orchestrator, status):
                 st.rerun()
 
     # Stream
-    stream_url = "http://localhost:8080"
+    stream_host = getattr(status.info, "stream_host", None) if status.info is not None else None
+    stream_host = stream_host or st.session_state.get("sim_stream_host")
+    stream_port = (
+        getattr(status.info, "stream_port", None)
+        if status.info is not None
+        else st.session_state.get("sim_stream_port", 8080)
+    )
+    stream_url = _stream_url_for_port(stream_port or 8080, stream_host)
     res = st.session_state.get("stream_resolution", (1280, 720))
     aspect_ratio = res[1] / res[0] if res[0] > 0 else 0.5625
     stream_height = int(min(800, 1200) * aspect_ratio) + 50

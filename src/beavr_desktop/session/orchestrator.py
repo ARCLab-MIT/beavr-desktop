@@ -16,6 +16,7 @@ from beavr_configs.teleop.schemas import PortName, TeleopClientConfig
 from beavr_configs.teleop.vr import start_vr_monitor, stop_vr_monitor
 from beavr_network.network.utils import fetch_discovery_info, wait_for_server_ready
 
+from .hardware_dataset import HardwareCameraSource, HardwareDatasetRecorder, make_camera_feature_name
 from .hardware_streams import (
     HardwareCameraStreamManager,
     HardwareCameraStreamSpec,
@@ -176,6 +177,10 @@ class SessionOrchestrator:
         self._hw_video_output_path: str | None = None
         self._hw_recorded_frame_count = 0
         self._hw_recording_started_at: float | None = None
+
+        # Hardware LeRobot dataset recording
+        self._hw_dataset_recorder: HardwareDatasetRecorder | None = None
+        self._hw_dataset_output_path: str | None = None
 
     def ensure_livekit_server(self, node_ip: str | None = None) -> tuple[bool, str]:
         """Ensure the LiveKit Docker container is running with the correct IP.
@@ -578,6 +583,91 @@ class SessionOrchestrator:
             "fps": self._hw_recorded_frame_count / elapsed_s if elapsed_s > 0 else 0.0,
         }
 
+    def start_hardware_dataset_recording(
+        self,
+        *,
+        dataset_dir: str,
+        robot_names: list[str],
+        laterality: HandSide,
+        fps: int = 30,
+        repo_id: str | None = None,
+        resume: bool = False,
+        teleop_host: str | None = None,
+        input_device: str | None = None,
+    ) -> tuple[bool, str]:
+        """Start recording hardware state, action, and camera frames as a LeRobot dataset."""
+        if self._hw_dataset_recorder is not None and self._hw_dataset_recorder.active:
+            return False, "Hardware dataset recording is already active"
+        if not dataset_dir:
+            return False, "No dataset directory configured"
+
+        camera_sources = self._hardware_dataset_camera_sources()
+        recorder = HardwareDatasetRecorder(
+            dataset_dir=dataset_dir,
+            robot_names=robot_names,
+            laterality=laterality,
+            camera_sources=camera_sources,
+            fps=fps,
+            repo_id=repo_id,
+            resume=resume,
+            teleop_host=teleop_host,
+            input_device=input_device,
+        )
+        try:
+            recorder.start()
+        except Exception as exc:
+            logger.exception("Failed to start hardware dataset recording")
+            self._hw_dataset_recorder = None
+            return False, str(exc)
+
+        self._hw_dataset_recorder = recorder
+        self._hw_dataset_output_path = str(recorder.dataset_dir)
+        camera_text = f", {len(camera_sources)} camera(s)" if camera_sources else ", no cameras"
+        return True, f"Recording LeRobot dataset to {recorder.dataset_dir}{camera_text}"
+
+    def stop_hardware_dataset_recording(self) -> None:
+        """Stop hardware LeRobot dataset recording and finalize it."""
+        recorder = self._hw_dataset_recorder
+        if recorder is None:
+            return
+        try:
+            recorder.stop()
+            logger.info("📼 Hardware dataset saved → %s", recorder.dataset_dir)
+        except Exception as exc:
+            logger.warning("Hardware dataset finalization issue: %s", exc)
+        finally:
+            self._hw_dataset_recorder = None
+
+    def hardware_dataset_recording_status(self) -> dict:
+        """Return lightweight hardware dataset recording progress for the UI."""
+        if self._hw_dataset_recorder is None:
+            return {
+                "active": False,
+                "dataset_dir": self._hw_dataset_output_path,
+                "frame_count": 0,
+                "skipped_frame_count": 0,
+                "elapsed_s": 0.0,
+                "fps": 0.0,
+                "queue_size": 0,
+                "camera_count": 0,
+                "robot_count": 0,
+                "last_error": None,
+            }
+        return self._hw_dataset_recorder.status()
+
+    def _hardware_dataset_camera_sources(self) -> list[HardwareCameraSource]:
+        camera_sources: list[HardwareCameraSource] = []
+        for spec, camera in self._hw_streams.active_cameras():
+            camera_sources.append(
+                HardwareCameraSource(
+                    name=make_camera_feature_name(spec.stream_id, spec.label),
+                    label=spec.label,
+                    camera=camera,
+                    image_size=(int(spec.resolution[1]), int(spec.resolution[0])),
+                )
+            )
+        return camera_sources
+
     def _hw_recording_loop(self) -> None:
         """Background thread: read from shared camera buffer and pipe BGR frames to ffmpeg."""
         import cv2
@@ -839,6 +929,9 @@ class SessionOrchestrator:
             return True, "No session to stop"
 
         self._state = SessionState.STOPPING
+
+        # Stop hardware dataset recording while teleop/camera data is still available.
+        self.stop_hardware_dataset_recording()
 
         # Stop in reverse order (teleop first, then sim if running)
         teleop_result = self._pm.stop("teleop")
