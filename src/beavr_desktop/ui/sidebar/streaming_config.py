@@ -1,19 +1,183 @@
 import streamlit as st
 from beavr_configs.cameras.defaults import DEFAULT_PROFILE
 
+from beavr_desktop.session.cameras import (
+    CAMERA_TYPE_REALSENSE,
+    MODALITY_DEPTH,
+    discover_hardware_cameras,
+)
 from beavr_desktop.session.hardware_streams import HardwareCameraStreamSpec
 from beavr_desktop.ui.views.streaming_view import _stream_url_for_port
 
+_NO_SECONDARY_CAMERA = "__no_secondary_camera__"
 
-@st.cache_data(ttl=30)  # Cache for 30 seconds to avoid repeated detection
+
+@st.cache_data(show_spinner=False)
 def _detect_cameras() -> list[dict]:
     """Detect available external cameras (excludes built-in webcams)."""
-    try:
-        from beavr_teleop.teleop.cameras.camera_opencv import OpenCVCamera
+    return discover_hardware_cameras(include_builtin=False)
 
-        return OpenCVCamera.find_cameras(include_builtin=False)
-    except Exception:
+
+def _camera_option_base_label(camera: dict) -> str:
+    camera_type = str(camera.get("camera_type") or camera.get("type") or "camera").lower()
+    modalities = tuple(camera.get("modalities") or ())
+    modality_text = "RGB + depth" if MODALITY_DEPTH in modalities else "RGB"
+    type_text = "RealSense" if camera_type == CAMERA_TYPE_REALSENSE else camera_type.upper()
+    return f"{camera['name']} ({type_text}, {modality_text})"
+
+
+def _camera_options(cameras: list[dict]) -> dict[str, dict]:
+    """Build stable, compact labels without exposing raw device ids."""
+    base_counts: dict[str, int] = {}
+    for camera in cameras:
+        label = _camera_option_base_label(camera)
+        base_counts[label] = base_counts.get(label, 0) + 1
+
+    seen: dict[str, int] = {}
+    options: dict[str, dict] = {}
+    for camera in cameras:
+        label = _camera_option_base_label(camera)
+        if base_counts[label] > 1:
+            seen[label] = seen.get(label, 0) + 1
+            label = f"{label} #{seen[label]}"
+        options[label] = camera
+    return options
+
+
+def _camera_id(camera: dict) -> int | str:
+    return camera["id"]
+
+
+def _camera_supports_depth(camera: dict) -> bool:
+    return MODALITY_DEPTH in tuple(camera.get("modalities") or ())
+
+
+def _prioritized_camera_ids(cameras: list[dict]) -> list[int | str]:
+    """Depth-capable cameras first, then stable discovery order."""
+    indexed = list(enumerate(cameras))
+    indexed.sort(
+        key=lambda item: (
+            0 if _camera_supports_depth(item[1]) else 1,
+            item[0],
+        )
+    )
+    return [_camera_id(camera) for _, camera in indexed]
+
+
+def _hardware_camera_role_defaults(
+    cameras: list[dict],
+    *,
+    previous_primary_id: int | str | None = None,
+    previous_secondary_id: int | str | None = None,
+    previous_extra_ids: list[int | str] | None = None,
+) -> tuple[int | str | None, int | str | None, list[int | str]]:
+    """Pick primary/secondary/extras with depth cameras first and all feeds selected."""
+    prioritized_ids = _prioritized_camera_ids(cameras)
+    available_ids = set(prioritized_ids)
+    if not prioritized_ids:
+        return None, None, []
+
+    primary_id = previous_primary_id if previous_primary_id in available_ids else prioritized_ids[0]
+
+    secondary_candidates = [camera_id for camera_id in prioritized_ids if camera_id != primary_id]
+    secondary_id = (
+        previous_secondary_id
+        if previous_secondary_id in secondary_candidates
+        else (secondary_candidates[0] if secondary_candidates else None)
+    )
+
+    assigned_ids = {camera_id for camera_id in (primary_id, secondary_id) if camera_id is not None}
+    extra_ids: list[int | str] = []
+    for camera_id in previous_extra_ids or []:
+        if camera_id in available_ids and camera_id not in assigned_ids and camera_id not in extra_ids:
+            extra_ids.append(camera_id)
+
+    for camera_id in prioritized_ids:
+        if camera_id not in assigned_ids and camera_id not in extra_ids:
+            extra_ids.append(camera_id)
+
+    return primary_id, secondary_id, extra_ids
+
+
+def _render_hardware_camera_selectors(cameras: list[dict]) -> list[dict]:
+    """Render ordered primary/secondary/extra camera controls."""
+    if not cameras:
+        st.warning("No external cameras detected. Enable manual device index to stream one.")
         return []
+
+    camera_options = _camera_options(cameras)
+    camera_by_id = {camera["id"]: camera for camera in cameras}
+    label_by_id = {camera["id"]: label for label, camera in camera_options.items()}
+    prioritized_ids = _prioritized_camera_ids(cameras)
+    camera_signature = tuple(prioritized_ids)
+
+    if st.session_state.get("hardware_camera_selection_signature") != camera_signature:
+        primary_id, secondary_id, extra_ids = _hardware_camera_role_defaults(
+            cameras,
+            previous_primary_id=st.session_state.get("hardware_primary_camera_id"),
+            previous_secondary_id=st.session_state.get("hardware_secondary_camera_id"),
+            previous_extra_ids=st.session_state.get("hardware_extra_camera_ids", []),
+        )
+        st.session_state["hardware_primary_camera_id"] = primary_id
+        st.session_state["hardware_secondary_camera_id"] = (
+            secondary_id if secondary_id is not None else _NO_SECONDARY_CAMERA
+        )
+        st.session_state["hardware_extra_camera_ids"] = extra_ids
+        st.session_state["hardware_camera_selection_signature"] = camera_signature
+
+    if st.session_state.get("hardware_primary_camera_id") not in prioritized_ids:
+        st.session_state["hardware_primary_camera_id"] = prioritized_ids[0]
+
+    primary_id = st.selectbox(
+        "Primary camera",
+        options=prioritized_ids,
+        format_func=lambda camera_id: label_by_id.get(camera_id, str(camera_id)),
+        key="hardware_primary_camera_id",
+        help="First feed forwarded to the headset/web client. Depth-capable cameras are selected first by default.",
+    )
+
+    secondary_options = [
+        camera_id for camera_id in prioritized_ids if camera_id != primary_id
+    ]
+    secondary_widget_options = [_NO_SECONDARY_CAMERA, *secondary_options]
+    if st.session_state.get("hardware_secondary_camera_id") not in secondary_widget_options:
+        st.session_state["hardware_secondary_camera_id"] = (
+            secondary_options[0] if secondary_options else _NO_SECONDARY_CAMERA
+        )
+
+    secondary_selection = st.selectbox(
+        "Secondary camera",
+        options=secondary_widget_options,
+        format_func=lambda camera_id: (
+            "None" if camera_id == _NO_SECONDARY_CAMERA else label_by_id.get(camera_id, str(camera_id))
+        ),
+        key="hardware_secondary_camera_id",
+        help="Optional second headset/web feed. Leave empty when only one camera is connected.",
+    )
+    secondary_id = None if secondary_selection == _NO_SECONDARY_CAMERA else secondary_selection
+
+    blocked_ids = {camera_id for camera_id in (primary_id, secondary_id) if camera_id is not None}
+    extra_options = [camera_id for camera_id in prioritized_ids if camera_id not in blocked_ids]
+    st.session_state["hardware_extra_camera_ids"] = [
+        camera_id
+        for camera_id in st.session_state.get("hardware_extra_camera_ids", [])
+        if camera_id in extra_options
+    ]
+    extra_ids = st.multiselect(
+        "Extra cameras",
+        options=extra_options,
+        format_func=lambda camera_id: label_by_id.get(camera_id, str(camera_id)),
+        key="hardware_extra_camera_ids",
+        help="Additional streams recorded and exposed after the primary and secondary feeds.",
+    )
+
+    selected_ids = [primary_id]
+    if secondary_id is not None:
+        selected_ids.append(secondary_id)
+    selected_ids.extend(extra_ids)
+
+    st.session_state.selected_camera_ids = selected_ids
+    return [camera_by_id[camera_id] for camera_id in selected_ids if camera_id in camera_by_id]
 
 
 def _render_common_stream_settings():
@@ -48,7 +212,7 @@ def _render_camera_multiselect(
         return selected
 
     st.warning("Select at least one camera to stream.")
-    return options[:1]
+    return []
 
 
 def _render_hardware_stream_controls(orchestrator, stream_specs, livekit_node_ip: str | None) -> None:
@@ -126,7 +290,7 @@ def render_streaming_config(
     # Mode-specific defaults
     camera_device = None
     camera_streams: list[HardwareCameraStreamSpec] = []
-    stream_camera = "hardware" if hardware_mode else "overhead"
+    stream_camera: str | None = None
     stream_cameras: list[str] | None = None
     physics_rate = 480
     use_viewer = False
@@ -152,37 +316,22 @@ def render_streaming_config(
                     st.rerun()
 
                 cameras = _detect_cameras()
-                use_manual = st.session_state.get("use_manual_camera", not cameras)
+                use_manual = st.session_state.get("use_manual_camera", False)
 
                 if not cameras:
-                    st.warning("No external cameras detected. Using manual device index.")
+                    st.warning("No external cameras detected. Enable manual device index to stream one.")
 
                 if cameras and not use_manual:
-                    camera_options = {f"{cam['name']} ({cam['id']})": cam for cam in cameras}
-                    previous_ids = set(st.session_state.get("selected_camera_ids", []))
-                    default_labels = [
-                        label for label, cam in camera_options.items() if cam["id"] in previous_ids
-                    ]
-                    if not default_labels and camera_options:
-                        default_labels = [next(iter(camera_options))]
-
-                    selected_labels = _render_camera_multiselect(
-                        "Cameras",
-                        list(camera_options.keys()),
-                        default_labels,
-                        "Detected external cameras (metadata-only V4L2 nodes filtered)",
-                    )
-                    selected_camera_infos = [camera_options[label] for label in selected_labels]
-                    selected_camera_ids = [cam["id"] for cam in selected_camera_infos]
-                    st.session_state.selected_camera_ids = selected_camera_ids
+                    selected_camera_infos = _render_hardware_camera_selectors(cameras)
+                    selected_camera_ids = [_camera_id(camera) for camera in selected_camera_infos]
                     camera_device = selected_camera_ids[0] if selected_camera_ids else None
                 else:
                     camera_device = 0
 
-                # Manual fallback
+                # Manual override
                 use_manual = st.checkbox(
                     "Use manual device index",
-                    value=st.session_state.get("use_manual_camera", not cameras),
+                    value=st.session_state.get("use_manual_camera", False),
                 )
                 st.session_state.use_manual_camera = use_manual
 
@@ -217,7 +366,7 @@ def render_streaming_config(
                     "Start one LiveKit stream per selected camera on 8080, 8081, ...",
                 )
 
-                stream_camera = stream_cameras[0]
+                stream_camera = stream_cameras[0] if stream_cameras else None
 
             # Common streaming settings
             res_w, res_h, stream_fps, stream_bitrate = _render_common_stream_settings()

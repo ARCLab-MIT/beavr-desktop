@@ -79,6 +79,53 @@ def test_hardware_camera_stream_spec_from_camera_info():
     assert spec.bitrate == 4_000_000
 
 
+def test_hardware_camera_stream_spec_from_realsense_info_records_depth_by_default():
+    spec = HardwareCameraStreamSpec.from_camera_info(
+        {
+            "name": "Intel RealSense D435",
+            "id": "123456",
+            "camera_type": "realsense",
+            "modalities": ("rgb", "depth"),
+        },
+        index=0,
+    )
+
+    assert spec.device == "123456"
+    assert spec.camera_type == "realsense"
+    assert spec.modalities == ("rgb", "depth")
+    assert spec.record_depth is True
+
+
+def test_hardware_camera_stream_spec_requires_detected_device_id():
+    try:
+        HardwareCameraStreamSpec.from_camera_info({"name": "Camera without id"}, index=0)
+    except ValueError as exc:
+        assert "explicit device id" in str(exc)
+    else:
+        raise AssertionError("Expected missing camera id to fail")
+
+
+def test_manual_hardware_camera_stream_spec_accepts_explicit_livekit_fields():
+    spec = HardwareCameraStreamSpec.manual(
+        "/dev/video6",
+        http_port=9000,
+        room_name="hardware-camera",
+        identity="hardware-camera",
+    )
+
+    assert spec.http_port == 9000
+    assert spec.resolved_room_name == "hardware-camera"
+    assert spec.resolved_identity == "hardware-camera"
+
+
+def test_manual_hardware_camera_stream_spec_can_be_typed_as_realsense():
+    spec = HardwareCameraStreamSpec.manual("123456", camera_type="realsense")
+
+    assert spec.camera_type == "realsense"
+    assert spec.modalities == ("rgb", "depth")
+    assert spec.record_depth is True
+
+
 def test_livekit_track_names_include_device_for_same_model_cameras():
     first = hardware_streams._make_track_name("Anker PowerConf C200", "/dev/video6", 0)
     second = hardware_streams._make_track_name("Anker PowerConf C200", "/dev/video9", 1)
@@ -108,6 +155,15 @@ def test_hardware_stream_manager_starts_and_stops_stream(monkeypatch):
 
     manager.stop_all()
     assert manager.statuses() == []
+
+
+def test_hardware_stream_manager_rejects_empty_selection():
+    manager = HardwareCameraStreamManager(lambda node_ip: (True, "ok"))
+
+    ok, message = manager.start_streams([])
+
+    assert not ok
+    assert message == "No hardware camera streams selected"
 
 
 def test_hardware_stream_manager_rejects_duplicate_ports(monkeypatch):

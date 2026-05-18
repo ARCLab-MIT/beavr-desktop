@@ -11,6 +11,15 @@ from typing import Any
 from urllib.error import URLError
 from urllib.request import urlopen
 
+from .cameras import (
+    CAMERA_TYPE_OPENCV,
+    CAMERA_TYPE_REALSENSE,
+    MODALITY_DEPTH,
+    MODALITY_RGB,
+    create_camera_adapter,
+    normalize_camera_type,
+)
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_HARDWARE_STREAM_PORT = 8080
@@ -28,6 +37,31 @@ def make_stream_id(label: str, device: int | str) -> str:
     return slug or "hardware-camera"
 
 
+def _normalize_modalities(
+    value: Any,
+    *,
+    camera_type: str,
+    record_depth: bool,
+) -> tuple[str, ...]:
+    if value is None:
+        return (MODALITY_RGB, MODALITY_DEPTH) if record_depth else (MODALITY_RGB,)
+
+    if isinstance(value, str):
+        raw_modalities = re.split(r"[, ]+", value)
+    else:
+        raw_modalities = value
+    modalities = tuple(
+        str(modality).strip().lower() for modality in raw_modalities if str(modality).strip()
+    )
+    if MODALITY_RGB not in modalities:
+        modalities = (MODALITY_RGB, *modalities)
+    if record_depth and camera_type == CAMERA_TYPE_REALSENSE and MODALITY_DEPTH not in modalities:
+        modalities = (*modalities, MODALITY_DEPTH)
+    if not record_depth:
+        modalities = tuple(modality for modality in modalities if modality != MODALITY_DEPTH)
+    return modalities or (MODALITY_RGB,)
+
+
 @dataclass(frozen=True)
 class HardwareCameraStreamSpec:
     """Runtime-neutral description of one hardware camera stream."""
@@ -42,6 +76,9 @@ class HardwareCameraStreamSpec:
     http_port: int = DEFAULT_HARDWARE_STREAM_PORT
     room_name: str | None = None
     identity: str | None = None
+    camera_type: str = CAMERA_TYPE_OPENCV
+    modalities: tuple[str, ...] = (MODALITY_RGB,)
+    record_depth: bool = False
 
     @property
     def resolved_room_name(self) -> str:
@@ -62,9 +99,19 @@ class HardwareCameraStreamSpec:
         bitrate: int = DEFAULT_HARDWARE_STREAM_BITRATE,
         enabled: bool = True,
     ) -> HardwareCameraStreamSpec:
-        label = str(camera.get("name") or camera.get("id") or f"Camera {index}")
-        device = camera.get("id", index)
+        if "id" not in camera or camera["id"] in (None, ""):
+            raise ValueError(f"Camera entry at index {index} is missing an explicit device id")
+
+        device = camera["id"]
+        label = str(camera.get("name") or device)
         stream_id = make_stream_id(label, device)
+        camera_type = normalize_camera_type(camera.get("camera_type") or camera.get("type"))
+        record_depth = bool(camera.get("record_depth", camera_type == CAMERA_TYPE_REALSENSE))
+        modalities = _normalize_modalities(
+            camera.get("modalities"),
+            camera_type=camera_type,
+            record_depth=record_depth,
+        )
         return cls(
             stream_id=stream_id,
             label=label,
@@ -74,6 +121,9 @@ class HardwareCameraStreamSpec:
             fps=fps,
             bitrate=bitrate,
             http_port=DEFAULT_HARDWARE_STREAM_PORT + index,
+            camera_type=camera_type,
+            modalities=modalities,
+            record_depth=record_depth,
         )
 
     @classmethod
@@ -84,9 +134,24 @@ class HardwareCameraStreamSpec:
         resolution: tuple[int, int] = DEFAULT_HARDWARE_STREAM_RESOLUTION,
         fps: int = DEFAULT_HARDWARE_STREAM_FPS,
         bitrate: int = DEFAULT_HARDWARE_STREAM_BITRATE,
+        http_port: int = DEFAULT_HARDWARE_STREAM_PORT,
+        room_name: str | None = None,
+        identity: str | None = None,
+        camera_type: str = CAMERA_TYPE_OPENCV,
+        modalities: tuple[str, ...] | str | None = None,
+        record_depth: bool | None = None,
     ) -> HardwareCameraStreamSpec:
         label = f"Manual Camera {device}"
         stream_id = make_stream_id(label, device)
+        camera_type = normalize_camera_type(camera_type)
+        resolved_record_depth = (
+            bool(record_depth) if record_depth is not None else camera_type == CAMERA_TYPE_REALSENSE
+        )
+        resolved_modalities = _normalize_modalities(
+            modalities,
+            camera_type=camera_type,
+            record_depth=resolved_record_depth,
+        )
         return cls(
             stream_id=stream_id,
             label=label,
@@ -94,6 +159,12 @@ class HardwareCameraStreamSpec:
             resolution=resolution,
             fps=fps,
             bitrate=bitrate,
+            http_port=http_port,
+            room_name=room_name,
+            identity=identity,
+            camera_type=camera_type,
+            modalities=resolved_modalities,
+            record_depth=resolved_record_depth,
         )
 
 
@@ -111,6 +182,9 @@ class HardwareCameraStreamStatus:
     fps: float = 0.0
     drop_count: int = 0
     last_error: str | None = None
+    camera_type: str = CAMERA_TYPE_OPENCV
+    modalities: tuple[str, ...] = (MODALITY_RGB,)
+    record_depth: bool = False
 
     @property
     def stream_url(self) -> str:
@@ -169,7 +243,7 @@ class HardwareCameraStreamManager:
     ) -> tuple[bool, str]:
         enabled_specs = [spec for spec in specs if spec.enabled]
         if not enabled_specs:
-            return True, "No hardware camera streams enabled"
+            return False, "No hardware camera streams selected"
 
         selected_ids = {spec.stream_id for spec in enabled_specs}
         for stream_id in list(self._streams):
@@ -318,6 +392,9 @@ class HardwareCameraStreamManager:
                         fps=getattr(stats, "fps", 0.0),
                         drop_count=getattr(stats, "drop_count", 0),
                         last_error=self._last_errors.get(stream_id),
+                        camera_type=spec.camera_type,
+                        modalities=spec.modalities,
+                        record_depth=spec.record_depth,
                     )
                 )
                 continue
@@ -331,6 +408,9 @@ class HardwareCameraStreamManager:
                     room_name=spec.resolved_room_name,
                     running=False,
                     last_error=self._last_errors.get(stream_id),
+                    camera_type=spec.camera_type,
+                    modalities=spec.modalities,
+                    record_depth=spec.record_depth,
                 )
             )
         return statuses
@@ -342,41 +422,50 @@ class HardwareCameraStreamManager:
     ) -> _HardwareCameraRuntime:
         import importlib.resources
 
-        from beavr_network.video.livekit import LiveKitConfig, LiveKitStreamServer
-        from beavr_teleop.teleop.cameras import OpenCVCamera, OpenCVCameraConfig
-
-        camera_config = OpenCVCameraConfig(
-            index_or_path=spec.device,
-            width=spec.resolution[0],
-            height=spec.resolution[1],
-            fps=spec.fps,
+        from beavr_network.video.livekit import (
+            LiveKitCameraStream,
+            LiveKitConfig,
+            create_livekit_server_runtime,
         )
-        camera = OpenCVCamera(camera_config)
+        camera = create_camera_adapter(
+            camera_type=spec.camera_type,
+            device=spec.device,
+            resolution=spec.resolution,
+            fps=spec.fps,
+            record_depth=spec.record_depth,
+        )
         camera.connect()
         stream_width = int(getattr(camera, "width", spec.resolution[0]) or spec.resolution[0])
         stream_height = int(getattr(camera, "height", spec.resolution[1]) or spec.resolution[1])
 
-        web_client_dir = importlib.resources.files("beavr_network.video.livekit.clients") / "web"
-        livekit_config = LiveKitConfig(
-            livekit_url="ws://localhost:7880",
-            external_livekit_url=f"ws://{livekit_node_ip}:7880" if livekit_node_ip else None,
-            room_name=spec.resolved_room_name,
-            identity=spec.resolved_identity,
-            width=stream_width,
-            height=stream_height,
-            fps=spec.fps,
-            bitrate=spec.bitrate,
-            http_port=spec.http_port,
-            host="0.0.0.0",
-            doc_root=str(web_client_dir),
-        )
-        server = LiveKitStreamServer(camera, livekit_config)
-        thread = threading.Thread(
-            target=server.stream,
-            name=f"HardwareCameraStream-{spec.stream_id}",
-            daemon=True,
-        )
-        return _HardwareCameraRuntime(spec=spec, camera=camera, server=server, thread=thread)
+        try:
+            web_client_dir = importlib.resources.files("beavr_network.video.livekit.clients") / "web"
+            livekit_config = LiveKitConfig(
+                livekit_url="ws://localhost:7880",
+                external_livekit_url=f"ws://{livekit_node_ip}:7880" if livekit_node_ip else None,
+                room_name=spec.resolved_room_name,
+                identity=spec.resolved_identity,
+                width=stream_width,
+                height=stream_height,
+                fps=spec.fps,
+                bitrate=spec.bitrate,
+                http_port=spec.http_port,
+                host="0.0.0.0",
+                doc_root=str(web_client_dir),
+            )
+            livekit_runtime = create_livekit_server_runtime(
+                [LiveKitCameraStream(camera, livekit_config)],
+                single_thread_name=f"HardwareCameraStream-{spec.stream_id}",
+            )
+            return _HardwareCameraRuntime(
+                spec=spec,
+                camera=camera,
+                server=livekit_runtime.server,
+                thread=livekit_runtime.thread,
+            )
+        except Exception:
+            camera.disconnect()
+            raise
 
     def _start_multi_streams(
         self,
@@ -493,9 +582,11 @@ class HardwareCameraStreamManager:
     ) -> _HardwareCameraRuntime:
         import importlib.resources
 
-        from beavr_network.video.livekit import LiveKitCameraStream, LiveKitConfig, LiveKitMultiStreamServer
-        from beavr_teleop.teleop.cameras import OpenCVCamera, OpenCVCameraConfig
-
+        from beavr_network.video.livekit import (
+            LiveKitCameraStream,
+            LiveKitConfig,
+            create_livekit_server_runtime,
+        )
         cameras: list[Any] = []
         streams: list[LiveKitCameraStream] = []
         web_client_dir = importlib.resources.files("beavr_network.video.livekit.clients") / "web"
@@ -504,13 +595,13 @@ class HardwareCameraStreamManager:
 
         try:
             for index, spec in enumerate(specs):
-                camera_config = OpenCVCameraConfig(
-                    index_or_path=spec.device,
-                    width=spec.resolution[0],
-                    height=spec.resolution[1],
+                camera = create_camera_adapter(
+                    camera_type=spec.camera_type,
+                    device=spec.device,
+                    resolution=spec.resolution,
                     fps=spec.fps,
+                    record_depth=spec.record_depth,
                 )
-                camera = OpenCVCamera(camera_config)
                 camera.connect()
                 cameras.append(camera)
                 stream_width = int(getattr(camera, "width", spec.resolution[0]) or spec.resolution[0])
@@ -538,18 +629,16 @@ class HardwareCameraStreamManager:
                     pass
             raise
 
-        server = LiveKitMultiStreamServer(streams)
-        thread = threading.Thread(
-            target=server.stream,
-            name="HardwareCameraMultiStream",
-            daemon=True,
+        livekit_runtime = create_livekit_server_runtime(
+            streams,
+            multi_thread_name="HardwareCameraMultiStream",
         )
 
         primary = _HardwareCameraRuntime(
             spec=specs[0],
             camera=cameras[0],
-            server=server,
-            thread=thread,
+            server=livekit_runtime.server,
+            thread=livekit_runtime.thread,
             group_stream_ids=group_stream_ids,
             group_cameras=tuple(cameras),
         )
@@ -558,8 +647,8 @@ class HardwareCameraStreamManager:
             self._streams[spec.stream_id] = _HardwareCameraRuntime(
                 spec=spec,
                 camera=camera,
-                server=server,
-                thread=thread,
+                server=livekit_runtime.server,
+                thread=livekit_runtime.thread,
                 group_stream_ids=group_stream_ids,
                 group_cameras=tuple(cameras),
             )

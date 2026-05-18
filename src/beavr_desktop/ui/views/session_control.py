@@ -81,9 +81,11 @@ def render_session_control(orchestrator, status, config_data):
     teleop_host = config_data["teleop_host"]
     remote_mode = config_data.get("remote_mode", False)
     robot_names_for_session = config_data["robot_names"]
+    hardware_mode = config_data.get("hardware_mode", False)
 
     start_disabled = status.state not in (SessionState.IDLE, SessionState.ERROR)
     replay_mode = config_data.get("replay_mode", False)
+    streaming_cfg = config_data["streaming"]
 
     # Check if VR is needed (skipped entirely in replay mode)
     needs_vr = not replay_mode and (
@@ -129,6 +131,14 @@ def render_session_control(orchestrator, status, config_data):
             if st.button("Check Connection", key="check_vr"):
                 st.rerun()
 
+    if streaming_cfg["enable_streaming"] and not start_disabled:
+        if hardware_mode and not streaming_cfg.get("camera_streams"):
+            st.warning("Select at least one hardware camera stream before starting.")
+            start_disabled = True
+        elif not hardware_mode and not streaming_cfg.get("stream_cameras"):
+            st.warning("Select at least one simulation camera before starting.")
+            start_disabled = True
+
     if not replay_mode:
         recording_mode = st.radio(
             "Replay Capture",
@@ -166,8 +176,6 @@ def render_session_control(orchestrator, status, config_data):
             type="primary",
         ):
             if robot_names_for_session:
-                hardware_mode = config_data.get("hardware_mode", False)
-
                 # Validate hardware support before starting
                 if hardware_mode:
                     unsupported = get_unsupported_hardware_robots(robot_names_for_session)

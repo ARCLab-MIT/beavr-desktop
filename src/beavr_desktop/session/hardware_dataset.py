@@ -30,6 +30,12 @@ class HardwareCameraSource:
     label: str
     camera: Any
     image_size: tuple[int, int]
+    record_depth: bool = False
+    depth_name: str | None = None
+    depth_size: tuple[int, int] | None = None
+    depth_metadata: dict[str, Any] | None = None
+    record_depth_video: bool = False
+    depth_video_name: str | None = None
 
 
 @dataclass
@@ -111,8 +117,9 @@ class HardwareDatasetRecorder:
         if not self._robot_signals:
             raise ValueError("No robot signals available for hardware dataset recording")
 
-        camera_names = [source.name for source in self._camera_sources]
+        camera_names = self._camera_feature_names()
         image_size = self._camera_sources[0].image_size if self._camera_sources else (480, 640)
+        extra_features = self._build_extra_features()
         state_dim = sum(signal.dim for signal in self._robot_signals)
         action_dim = state_dim
         robot_info = [(signal.robot_id, signal.dim) for signal in self._robot_signals]
@@ -128,6 +135,7 @@ class HardwareDatasetRecorder:
                 fps=self._fps,
                 camera_names=camera_names,
                 image_size=image_size,
+                extra_features=extra_features,
                 robot_info=robot_info,
                 resume=self._resume,
             )
@@ -239,12 +247,12 @@ class HardwareDatasetRecorder:
             try:
                 state = self._collect_signal_vector("state")
                 action = self._collect_signal_vector("action")
-                images = self._collect_images()
-                if state is None or action is None or images is None:
+                images, extras = self._collect_camera_observations()
+                if state is None or action is None or images is None or extras is None:
                     self._skipped_frame_count += 1
                     continue
 
-                self._recorder.add_frame(state=state, action=action, images=images)
+                self._recorder.add_frame(state=state, action=action, images=images, extras=extras)
                 self._frame_count += 1
             except Exception as exc:
                 self._last_error = str(exc)
@@ -298,6 +306,80 @@ class HardwareDatasetRecorder:
             images[source.name] = np.ascontiguousarray(image)
         return images
 
+    def _collect_camera_observations(self) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]] | tuple[None, None]:
+        images = self._collect_images()
+        if images is None:
+            return None, None
+
+        extras: dict[str, np.ndarray] = {}
+        for source in self._camera_sources:
+            if not source.record_depth:
+                continue
+
+            depth_image = self._read_depth_image(source)
+            if depth_image is None:
+                return None, None
+
+            extras[_depth_feature_key(source)] = np.ascontiguousarray(depth_image)
+            if source.record_depth_video:
+                images[_depth_video_name(source)] = depth_to_heatmap_rgb(depth_image)
+        return images, extras
+
+    def _camera_feature_names(self) -> list[str]:
+        camera_names: list[str] = []
+        for source in self._camera_sources:
+            camera_names.append(source.name)
+            if source.record_depth and source.record_depth_video:
+                camera_names.append(_depth_video_name(source))
+        return camera_names
+
+    def _build_extra_features(self) -> dict[str, dict[str, Any]]:
+        features: dict[str, dict[str, Any]] = {}
+        for source in self._camera_sources:
+            if not source.record_depth:
+                continue
+            depth_size = source.depth_size or source.image_size
+            feature = {
+                "dtype": "uint16",
+                "shape": depth_size,
+                "names": ["height", "width"],
+            }
+            if source.depth_metadata:
+                feature["info"] = dict(source.depth_metadata)
+            features[_depth_feature_key(source)] = feature
+        return features
+
+    def _collect_extra_features(self) -> dict[str, np.ndarray] | None:
+        extras: dict[str, np.ndarray] = {}
+        for source in self._camera_sources:
+            if not source.record_depth:
+                continue
+            depth_image = self._read_depth_image(source)
+            if depth_image is None:
+                return None
+            extras[_depth_feature_key(source)] = np.ascontiguousarray(depth_image)
+        return extras
+
+    def _read_depth_image(self, source: HardwareCameraSource) -> np.ndarray | None:
+        read_depth = getattr(source.camera, "read_depth", None)
+        if read_depth is None:
+            raise RuntimeError(f"{source.label} is configured for depth recording but has no read_depth()")
+
+        depth = read_depth(timeout_ms=50)
+        if depth is None:
+            return None
+        depth_image = np.asarray(depth)
+        if depth_image.ndim != 2:
+            raise RuntimeError(f"{source.label} depth frame must be 2D, got shape {depth_image.shape}")
+        if depth_image.dtype != np.uint16:
+            depth_image = depth_image.astype(np.uint16, copy=False)
+        expected_size = source.depth_size or source.image_size
+        if depth_image.shape != expected_size:
+            raise RuntimeError(
+                f"{source.label} depth frame shape {depth_image.shape} does not match {expected_size}"
+            )
+        return np.ascontiguousarray(depth_image)
+
     def _stop_subscribers(self) -> None:
         seen: set[int] = set()
         for signal in self._robot_signals:
@@ -323,6 +405,47 @@ def _default_subscriber_factory(host: str, port: int, topic: str, *, serializer:
     from beavr_network.network.subscriber import ZMQSubscriber
 
     return ZMQSubscriber(host=host, port=port, topic=topic, serializer=serializer)
+
+
+def _depth_name(source: HardwareCameraSource) -> str:
+    return source.depth_name or source.name
+
+
+def _depth_feature_key(source: HardwareCameraSource) -> str:
+    return f"observation.depths.{_depth_name(source)}"
+
+
+def _depth_video_name(source: HardwareCameraSource) -> str:
+    return source.depth_video_name or f"{_depth_name(source)}.depth_heatmap"
+
+
+def depth_to_heatmap_rgb(depth_image: np.ndarray) -> np.ndarray:
+    """Convert raw uint16 Z16 depth into an RGB heatmap for video preview."""
+    depth = np.asarray(depth_image)
+    if depth.ndim != 2:
+        raise ValueError(f"Depth heatmap source must be 2D, got shape {depth.shape}")
+
+    valid = (depth > 0) & (depth < np.iinfo(np.uint16).max)
+    normalized = np.zeros(depth.shape, dtype=np.float32)
+    if np.any(valid):
+        valid_depth = depth[valid].astype(np.float32, copy=False)
+        near, far = np.percentile(valid_depth, (2, 98))
+        if far <= near:
+            far = near + 1.0
+        normalized[valid] = np.clip((valid_depth - near) / (far - near), 0.0, 1.0)
+
+    gray = (normalized * 255.0).astype(np.uint8)
+    try:
+        import cv2
+
+        colormap = getattr(cv2, "COLORMAP_TURBO", cv2.COLORMAP_JET)
+        heatmap_bgr = cv2.applyColorMap(gray, colormap)
+        heatmap_rgb = cv2.cvtColor(heatmap_bgr, cv2.COLOR_BGR2RGB)
+    except Exception:
+        heatmap_rgb = np.stack([gray, gray, gray], axis=-1)
+
+    heatmap_rgb[~valid] = 0
+    return np.ascontiguousarray(heatmap_rgb, dtype=np.uint8)
 
 
 def _active_sides(laterality: HandSide) -> list[HandSide]:

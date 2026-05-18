@@ -89,7 +89,6 @@ def _render_camera_tile(stream, frame_height: int) -> None:
 
 def _shift_camera_window(window_key: str, start_index: int, max_start: int, delta: int) -> None:
     st.session_state[window_key] = min(max(0, start_index + delta), max_start)
-    st.rerun()
 
 
 def _render_camera_carousel(
@@ -117,13 +116,14 @@ def _render_camera_carousel(
 
         left_col, camera_col, right_col = st.columns([1, 14, 1])
         with left_col:
-            if st.button(
+            st.button(
                 "<",
                 disabled=start_index == 0,
                 key=prev_key,
                 use_container_width=True,
-            ):
-                _shift_camera_window(window_key, start_index, max_start, -1)
+                on_click=_shift_camera_window,
+                args=(window_key, start_index, max_start, -1),
+            )
 
         with camera_col:
             camera_columns = st.columns(visible_count)
@@ -132,13 +132,14 @@ def _render_camera_carousel(
                     _render_camera_tile(stream, frame_height)
 
         with right_col:
-            if st.button(
+            st.button(
                 ">",
                 disabled=start_index >= max_start,
                 key=next_key,
                 use_container_width=True,
-            ):
-                _shift_camera_window(window_key, start_index, max_start, 1)
+                on_click=_shift_camera_window,
+                args=(window_key, start_index, max_start, 1),
+            )
 
 
 def _scene_camera_names(scene) -> list[str]:
@@ -174,7 +175,7 @@ def _resolve_sim_camera_streams(status) -> list[SimCameraStreamStatus]:
     if not camera_names:
         camera_names = _scene_camera_names(getattr(info, "scene", None))
     if not camera_names:
-        camera_names = ["camera"]
+        return []
 
     stream_port_value = getattr(info, "stream_port", None) or st.session_state.get("sim_stream_port") or 8080
     stream_port = int(stream_port_value)
@@ -183,7 +184,9 @@ def _resolve_sim_camera_streams(status) -> list[SimCameraStreamStatus]:
     if configured_ports is None:
         configured_ports = st.session_state.get("sim_stream_ports")
     ports = list(configured_ports or [])
-    if len(ports) != len(camera_names):
+    if configured_ports and len(ports) != len(camera_names):
+        return []
+    if not ports:
         ports = [stream_port + index for index in range(len(camera_names))]
 
     return [

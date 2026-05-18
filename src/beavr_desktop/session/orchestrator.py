@@ -16,6 +16,7 @@ from beavr_configs.teleop.schemas import PortName, TeleopClientConfig
 from beavr_configs.teleop.vr import start_vr_monitor, stop_vr_monitor
 from beavr_network.network.utils import fetch_discovery_info, wait_for_server_ready
 
+from .cameras import CAMERA_TYPE_REALSENSE
 from .hardware_dataset import HardwareCameraSource, HardwareDatasetRecorder, make_camera_feature_name
 from .hardware_streams import (
     HardwareCameraStreamManager,
@@ -25,6 +26,15 @@ from .hardware_streams import (
 from .manager import ProcessManager
 
 logger = logging.getLogger(__name__)
+
+
+def _depth_metadata_for_spec(spec: HardwareCameraStreamSpec) -> dict[str, str]:
+    source = "realsense_sdk" if spec.camera_type == CAMERA_TYPE_REALSENSE else spec.camera_type
+    return {
+        "camera.type": spec.camera_type,
+        "depth.source": source,
+        "depth.format": "z16",
+    }
 
 
 class SessionState(Enum):
@@ -443,15 +453,6 @@ class SessionOrchestrator:
             camera_device,
             resolution=resolution,
             fps=fps,
-        )
-        spec = HardwareCameraStreamSpec(
-            stream_id=spec.stream_id,
-            label=spec.label,
-            device=spec.device,
-            enabled=spec.enabled,
-            resolution=spec.resolution,
-            fps=spec.fps,
-            bitrate=spec.bitrate,
             http_port=stream_port,
             room_name="hardware-camera",
             identity="hardware-camera",
@@ -502,9 +503,8 @@ class SessionOrchestrator:
             ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
             output_path = f"/tmp/beavr_video_{ts}.mp4"
 
-        w = getattr(self._hw_camera, "_config", None)
-        width = getattr(w, "width", 640) if w else 640
-        height = getattr(w, "height", 480) if w else 480
+        width = int(getattr(self._hw_camera, "width", 640) or 640)
+        height = int(getattr(self._hw_camera, "height", 480) or 480)
 
         cmd = [
             "ffmpeg",
@@ -622,7 +622,10 @@ class SessionOrchestrator:
 
         self._hw_dataset_recorder = recorder
         self._hw_dataset_output_path = str(recorder.dataset_dir)
+        depth_count = sum(1 for source in camera_sources if source.record_depth)
         camera_text = f", {len(camera_sources)} camera(s)" if camera_sources else ", no cameras"
+        if depth_count:
+            camera_text = f"{camera_text}, {depth_count} depth stream(s)"
         return True, f"Recording LeRobot dataset to {recorder.dataset_dir}{camera_text}"
 
     def stop_hardware_dataset_recording(self) -> None:
@@ -658,12 +661,22 @@ class SessionOrchestrator:
     def _hardware_dataset_camera_sources(self) -> list[HardwareCameraSource]:
         camera_sources: list[HardwareCameraSource] = []
         for spec, camera in self._hw_streams.active_cameras():
+            width = int(getattr(camera, "width", spec.resolution[0]) or spec.resolution[0])
+            height = int(getattr(camera, "height", spec.resolution[1]) or spec.resolution[1])
+            source_name = make_camera_feature_name(spec.stream_id, spec.label)
+            record_depth = bool(spec.record_depth)
             camera_sources.append(
                 HardwareCameraSource(
-                    name=make_camera_feature_name(spec.stream_id, spec.label),
+                    name=source_name,
                     label=spec.label,
                     camera=camera,
-                    image_size=(int(spec.resolution[1]), int(spec.resolution[0])),
+                    image_size=(height, width),
+                    record_depth=record_depth,
+                    depth_name=source_name if record_depth else None,
+                    depth_size=(height, width) if record_depth else None,
+                    depth_metadata=_depth_metadata_for_spec(spec) if record_depth else None,
+                    record_depth_video=record_depth,
+                    depth_video_name=f"{source_name}.depth_heatmap" if record_depth else None,
                 )
             )
         return camera_sources
