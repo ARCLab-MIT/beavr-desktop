@@ -136,9 +136,7 @@ def _render_hardware_camera_selectors(cameras: list[dict]) -> list[dict]:
         help="First feed forwarded to the headset/web client. Depth-capable cameras are selected first by default.",
     )
 
-    secondary_options = [
-        camera_id for camera_id in prioritized_ids if camera_id != primary_id
-    ]
+    secondary_options = [camera_id for camera_id in prioritized_ids if camera_id != primary_id]
     secondary_widget_options = [_NO_SECONDARY_CAMERA, *secondary_options]
     if st.session_state.get("hardware_secondary_camera_id") not in secondary_widget_options:
         st.session_state["hardware_secondary_camera_id"] = (

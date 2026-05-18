@@ -306,7 +306,9 @@ class HardwareDatasetRecorder:
             images[source.name] = np.ascontiguousarray(image)
         return images
 
-    def _collect_camera_observations(self) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]] | tuple[None, None]:
+    def _collect_camera_observations(
+        self,
+    ) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]] | tuple[None, None]:
         images = self._collect_images()
         if images is None:
             return None, None

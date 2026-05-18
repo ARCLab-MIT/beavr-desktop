@@ -253,8 +253,7 @@ def _discover_opencv_cameras(include_builtin: bool = False) -> list[dict[str, An
 
 def _looks_like_realsense_v4l2(camera: dict[str, Any]) -> bool:
     text = " ".join(
-        str(camera.get(key, ""))
-        for key in ("name", "id", "device_path", "stable_id", "backend_api")
+        str(camera.get(key, "")) for key in ("name", "id", "device_path", "stable_id", "backend_api")
     ).lower()
     if "realsense" in text:
         return True

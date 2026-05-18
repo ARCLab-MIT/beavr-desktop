@@ -50,9 +50,7 @@ def _normalize_modalities(
         raw_modalities = re.split(r"[, ]+", value)
     else:
         raw_modalities = value
-    modalities = tuple(
-        str(modality).strip().lower() for modality in raw_modalities if str(modality).strip()
-    )
+    modalities = tuple(str(modality).strip().lower() for modality in raw_modalities if str(modality).strip())
     if MODALITY_RGB not in modalities:
         modalities = (MODALITY_RGB, *modalities)
     if record_depth and camera_type == CAMERA_TYPE_REALSENSE and MODALITY_DEPTH not in modalities:
@@ -427,6 +425,7 @@ class HardwareCameraStreamManager:
             LiveKitConfig,
             create_livekit_server_runtime,
         )
+
         camera = create_camera_adapter(
             camera_type=spec.camera_type,
             device=spec.device,
@@ -587,6 +586,7 @@ class HardwareCameraStreamManager:
             LiveKitConfig,
             create_livekit_server_runtime,
         )
+
         cameras: list[Any] = []
         streams: list[LiveKitCameraStream] = []
         web_client_dir = importlib.resources.files("beavr_network.video.livekit.clients") / "web"
