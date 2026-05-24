@@ -42,13 +42,21 @@ def _render_hardware_recording_view(orchestrator) -> None:
             st.warning(dataset_status["last_error"])
 
     if video_status["active"]:
-        output_path = st.session_state.get("hw_video_output_path") or video_status["output_path"]
-        st.markdown(f"🔴 **Replay Video** → `{output_path}`")
-        v_col1, v_col2 = st.columns(2)
+        outputs = video_status.get("outputs") or st.session_state.get("hw_video_output_paths") or {}
+        if outputs:
+            st.markdown(f"🔴 **Debug Video** → {len(outputs)} active camera(s)")
+            for output_path in outputs.values():
+                st.caption(f"`{output_path}`")
+        else:
+            output_path = st.session_state.get("hw_video_output_path") or video_status["output_path"]
+            st.markdown(f"🔴 **Debug Video** → `{output_path}`")
+        v_col1, v_col2, v_col3 = st.columns(3)
         with v_col1:
             st.metric("Video Frames", video_status["frame_count"])
         with v_col2:
             st.metric("Video FPS", f"{video_status['fps']:.1f}")
+        with v_col3:
+            st.metric("Video Cameras", video_status.get("camera_count", 1))
 
     st.caption("Hardware recordings are finalized when you stop the session.")
 

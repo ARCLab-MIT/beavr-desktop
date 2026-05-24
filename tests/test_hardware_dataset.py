@@ -372,10 +372,7 @@ def test_hardware_dataset_recorder_reuses_latest_camera_frame_at_target_rate():
     fake_recorder = _FakeRecorder.instances[-1]
     assert status["target_fps"] == 30
     assert len(fake_recorder.frames) >= 3
-    reused_values = [
-        int(frame[3]["observation.teleop.camera_reused"][0])
-        for frame in fake_recorder.frames
-    ]
+    reused_values = [int(frame[3]["observation.teleop.camera_reused"][0]) for frame in fake_recorder.frames]
     assert any(value == 1 for value in reused_values)
 
 
@@ -410,10 +407,7 @@ def test_hardware_dataset_recorder_reuses_cache_when_camera_has_no_new_snapshot(
 
     fake_recorder = _FakeRecorder.instances[-1]
     assert len(fake_recorder.frames) >= 2
-    assert all(
-        int(frame[3]["observation.teleop.camera_reused"][0]) == 1
-        for frame in fake_recorder.frames
-    )
+    assert all(int(frame[3]["observation.teleop.camera_reused"][0]) == 1 for frame in fake_recorder.frames)
 
 
 def test_hardware_dataset_recorder_depth_uses_latest_frame_bundle_not_blocking_read():

@@ -1,8 +1,11 @@
 import json
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 from enum import Enum
+from pathlib import Path
+from typing import Any
 
 import zmq
 from beavr_configs.core.enums import Command, ComponentType, HandSide
@@ -17,6 +20,7 @@ from beavr_configs.teleop.vr import start_vr_monitor, stop_vr_monitor
 from beavr_network.network.utils import fetch_discovery_info, wait_for_server_ready
 
 from .cameras import CAMERA_TYPE_REALSENSE
+from .dataset_replay import DatasetActionPlayer
 from .hardware_dataset import HardwareCameraSource, HardwareDatasetRecorder, make_camera_feature_name
 from .hardware_streams import (
     HardwareCameraStreamManager,
@@ -35,6 +39,11 @@ def _depth_metadata_for_spec(spec: HardwareCameraStreamSpec) -> dict[str, str]:
         "depth.source": source,
         "depth.format": "z16",
     }
+
+
+def _safe_output_slug(value: str) -> str:
+    slug = re.sub(r"[^a-z0-9._-]+", "_", value.lower()).strip("_")
+    return slug or "camera"
 
 
 class SessionState(Enum):
@@ -104,6 +113,20 @@ class SessionStatus:
     message: str = ""
     error: str | None = None
     info: SessionInfo | None = None
+
+
+@dataclass
+class _HardwareVideoRecorder:
+    """One ffmpeg recorder consuming one active hardware camera buffer."""
+
+    stream_id: str
+    label: str
+    camera: Any
+    output_path: str
+    proc: Any
+    thread: Any | None = None
+    frame_count: int = 0
+    started_at: float = 0.0
 
 
 class SimSettingsClient:
@@ -187,10 +210,12 @@ class SessionOrchestrator:
         self._hw_video_output_path: str | None = None
         self._hw_recorded_frame_count = 0
         self._hw_recording_started_at: float | None = None
+        self._hw_video_recorders: dict[str, _HardwareVideoRecorder] = {}
 
         # Hardware LeRobot dataset recording
         self._hw_dataset_recorder: HardwareDatasetRecorder | None = None
         self._hw_dataset_output_path: str | None = None
+        self._dataset_player: DatasetActionPlayer | None = None
 
     def ensure_livekit_server(self, node_ip: str | None = None) -> tuple[bool, str]:
         """Ensure the LiveKit Docker container is running with the correct IP.
@@ -411,24 +436,6 @@ class SessionOrchestrator:
             logger.error(f"❌ {error_msg}")
             return False, error_msg
 
-    def start_replay_script(
-        self,
-        file: str = "/tmp/beavr_keypoints.npz",
-        side: str = "right",
-    ) -> tuple[bool, str]:
-        """Start the beavr-replay script to inject recorded keypoints into the operator.
-
-        Args:
-            file: Path to the .npz recording (default: /tmp/beavr_keypoints.npz)
-            side: Hand side to replay ("right" or "left")
-
-        Returns:
-            Tuple of (success, message)
-        """
-        if not __import__("pathlib").Path(file).exists():
-            return False, f"Recording not found: {file}"
-        return self._pm.start_replay(file=file, side=side, loop=True)
-
     def start_hardware_camera_streaming(
         self,
         camera_device: int | str = 0,
@@ -478,7 +485,7 @@ class SessionOrchestrator:
         output_path: str | None = None,
         fps: int = 30,
     ) -> tuple[bool, str]:
-        """Start recording video from the hardware camera via system ffmpeg (H.264/MP4).
+        """Start recording debug video from every active hardware camera.
 
         Pipes raw BGR frames to ffmpeg's stdin. Uses the system ffmpeg (libx264)
         since Python's cv2 bundles its own FFmpeg without H.264 encoder.
@@ -487,11 +494,11 @@ class SessionOrchestrator:
         """
         import shutil
 
-        self._hw_camera = self._hw_streams.first_camera()
-        if self._hw_camera is None:
-            return False, "No hardware camera connected — start streaming first"
         if self._hw_recording_active:
             return False, "Already recording"
+        active_cameras = self._hw_streams.active_cameras()
+        if not active_cameras:
+            return False, "No hardware cameras connected — start streaming first"
         if not shutil.which("ffmpeg"):
             return False, "ffmpeg not found — run: sudo apt install ffmpeg"
 
@@ -499,73 +506,108 @@ class SessionOrchestrator:
         import subprocess
         import threading
 
-        if output_path is None:
-            ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-            output_path = f"/tmp/beavr_video_{ts}.mp4"
-
-        width = int(getattr(self._hw_camera, "width", 640) or 640)
-        height = int(getattr(self._hw_camera, "height", 480) or 480)
-
-        cmd = [
-            "ffmpeg",
-            "-y",
-            "-f",
-            "rawvideo",
-            "-vcodec",
-            "rawvideo",
-            "-s",
-            f"{width}x{height}",
-            "-pix_fmt",
-            "bgr24",
-            "-r",
-            str(fps),
-            "-i",
-            "pipe:0",
-            "-vcodec",
-            "libx264",
-            "-preset",
-            "fast",
-            "-crf",
-            "23",
-            "-pix_fmt",
-            "yuv420p",
-            output_path,
-        ]
+        timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        multi_camera = len(active_cameras) > 1
+        recorders: list[_HardwareVideoRecorder] = []
         try:
-            proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            for spec, camera in active_cameras:
+                camera_output_path = self._hardware_video_output_path(
+                    output_path=output_path,
+                    timestamp=timestamp,
+                    stream_id=spec.stream_id,
+                    multi_camera=multi_camera,
+                )
+                width = int(getattr(camera, "width", spec.resolution[0]) or spec.resolution[0])
+                height = int(getattr(camera, "height", spec.resolution[1]) or spec.resolution[1])
+                cmd = [
+                    "ffmpeg",
+                    "-y",
+                    "-f",
+                    "rawvideo",
+                    "-vcodec",
+                    "rawvideo",
+                    "-s",
+                    f"{width}x{height}",
+                    "-pix_fmt",
+                    "bgr24",
+                    "-r",
+                    str(fps),
+                    "-i",
+                    "pipe:0",
+                    "-vcodec",
+                    "libx264",
+                    "-preset",
+                    "fast",
+                    "-crf",
+                    "23",
+                    "-pix_fmt",
+                    "yuv420p",
+                    camera_output_path,
+                ]
+                proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                recorders.append(
+                    _HardwareVideoRecorder(
+                        stream_id=spec.stream_id,
+                        label=spec.label,
+                        camera=camera,
+                        output_path=camera_output_path,
+                        proc=proc,
+                        started_at=time.monotonic(),
+                    )
+                )
         except Exception as e:
+            for recorder in recorders:
+                try:
+                    if recorder.proc.stdin:
+                        recorder.proc.stdin.close()
+                    recorder.proc.kill()
+                except Exception:
+                    pass
             return False, f"Failed to start ffmpeg: {e}"
 
-        self._hw_ffmpeg_proc = proc
-        self._hw_video_output_path = output_path
+        self._hw_video_recorders = {recorder.stream_id: recorder for recorder in recorders}
+        self._hw_ffmpeg_proc = recorders[0].proc if recorders else None
+        self._hw_video_output_path = recorders[0].output_path if recorders else None
         self._hw_recorded_frame_count = 0
         self._hw_recording_started_at = time.monotonic()
         self._hw_recording_active = True
-        self._hw_recording_thread = threading.Thread(
-            target=self._hw_recording_loop,
-            daemon=True,
-            name="HardwareVideoRecorder",
-        )
-        self._hw_recording_thread.start()
-        logger.info(f"🔴 Hardware video recording → {output_path}")
-        return True, f"Recording video to {output_path}"
+        for recorder in recorders:
+            recorder.thread = threading.Thread(
+                target=self._hw_recording_loop,
+                args=(recorder,),
+                daemon=True,
+                name=f"HardwareVideoRecorder-{recorder.stream_id}",
+            )
+            recorder.thread.start()
+        self._hw_recording_thread = recorders[0].thread if recorders else None
+
+        outputs = ", ".join(recorder.output_path for recorder in recorders)
+        logger.info("🔴 Hardware debug video recording → %s", outputs)
+        return True, f"Recording {len(recorders)} debug video stream(s)"
 
     def stop_hardware_video_recording(self) -> None:
-        """Stop hardware video recording and finalize the MP4."""
+        """Stop hardware debug video recording and finalize the MP4 files."""
         self._hw_recording_active = False
-        if self._hw_recording_thread:
-            self._hw_recording_thread.join(timeout=3.0)
-            self._hw_recording_thread = None
-        proc = getattr(self, "_hw_ffmpeg_proc", None)
-        if proc:
+        recorders = list(self._hw_video_recorders.values())
+        for recorder in recorders:
+            if recorder.thread:
+                recorder.thread.join(timeout=3.0)
+                if recorder.thread.is_alive():
+                    logger.warning("Hardware video recorder did not stop cleanly: %s", recorder.stream_id)
+        for recorder in recorders:
+            proc = recorder.proc
             try:
-                proc.stdin.close()
+                if proc.stdin:
+                    proc.stdin.close()
                 proc.wait(timeout=10.0)
             except Exception as e:
-                logger.warning(f"ffmpeg finalization issue: {e}")
+                logger.warning("ffmpeg finalization issue for %s: %s", recorder.stream_id, e)
                 proc.kill()
-            self._hw_ffmpeg_proc = None
-            logger.info(f"🔴 Hardware video saved → {self._hw_video_output_path}")
+            logger.info("🔴 Hardware debug video saved → %s", recorder.output_path)
+        self._hw_recorded_frame_count = sum(recorder.frame_count for recorder in recorders)
+        self._hw_video_recorders = {}
+        self._hw_ffmpeg_proc = None
+        self._hw_recording_thread = None
         self._hw_recording_started_at = None
 
     def hardware_video_recording_status(self) -> dict:
@@ -575,13 +617,51 @@ class SessionOrchestrator:
             if self._hw_recording_started_at is not None
             else 0.0
         )
+        recorders = list(self._hw_video_recorders.values())
+        frame_count = sum(recorder.frame_count for recorder in recorders) or self._hw_recorded_frame_count
+        cameras = [
+            {
+                "stream_id": recorder.stream_id,
+                "label": recorder.label,
+                "output_path": recorder.output_path,
+                "frame_count": recorder.frame_count,
+                "fps": (
+                    recorder.frame_count / (time.monotonic() - recorder.started_at)
+                    if time.monotonic() > recorder.started_at
+                    else 0.0
+                ),
+            }
+            for recorder in recorders
+        ]
         return {
             "active": self._hw_recording_active,
             "output_path": self._hw_video_output_path,
-            "frame_count": self._hw_recorded_frame_count,
+            "outputs": {recorder.stream_id: recorder.output_path for recorder in recorders},
+            "cameras": cameras,
+            "camera_count": len(recorders),
+            "frame_count": frame_count,
             "elapsed_s": elapsed_s,
-            "fps": self._hw_recorded_frame_count / elapsed_s if elapsed_s > 0 else 0.0,
+            "fps": frame_count / elapsed_s if elapsed_s > 0 else 0.0,
         }
+
+    def _hardware_video_output_path(
+        self,
+        *,
+        output_path: str | None,
+        timestamp: str,
+        stream_id: str,
+        multi_camera: bool,
+    ) -> str:
+        if output_path is None:
+            if multi_camera:
+                return f"/tmp/beavr_video_{timestamp}_{_safe_output_slug(stream_id)}.mp4"
+            return f"/tmp/beavr_video_{timestamp}.mp4"
+
+        path = Path(output_path)
+        if not multi_camera:
+            return str(path)
+        suffix = path.suffix or ".mp4"
+        return str(path.with_name(f"{path.stem}_{_safe_output_slug(stream_id)}{suffix}"))
 
     def start_hardware_dataset_recording(
         self,
@@ -665,6 +745,84 @@ class SessionOrchestrator:
             }
         return self._hw_dataset_recorder.status()
 
+    def _start_dataset_action_playback(
+        self,
+        *,
+        dataset_path: str,
+        robot_names: list[str],
+        laterality: HandSide,
+        teleop_host: str | None = None,
+        input_device: str | None = None,
+        episode_index: int = 0,
+        trace_path: str | None = None,
+    ) -> tuple[bool, str]:
+        """Replay a LeRobot episode through the active teleop interfaces."""
+        if self._dataset_player is not None and self._dataset_player.status()["active"]:
+            return False, "Dataset playback is already active"
+        if not dataset_path:
+            return False, "No playback dataset selected"
+
+        player = DatasetActionPlayer(
+            dataset_path=dataset_path,
+            robot_names=robot_names,
+            laterality=laterality,
+            teleop_host=teleop_host,
+            input_device=input_device,
+            episode_index=episode_index,
+            trace_path=trace_path,
+        )
+        try:
+            player.start()
+        except Exception as exc:
+            logger.exception("Failed to start dataset playback")
+            self._dataset_player = None
+            return False, str(exc)
+
+        self._dataset_player = player
+        status = player.status()
+        return (
+            True,
+            f"Replaying episode {episode_index}: {status['total_frames']} frames @ {status['fps']}fps",
+        )
+
+    def _stop_dataset_action_playback(self) -> None:
+        """Stop dataset playback if active."""
+        player = self._dataset_player
+        if player is None:
+            return
+        try:
+            player.stop()
+        finally:
+            self._dataset_player = None
+
+    def _dataset_action_playback_status(self) -> dict:
+        """Return dataset playback status using UI-compatible keys."""
+        if self._dataset_player is None:
+            return {
+                "is_playing": False,
+                "is_paused": False,
+                "dataset_path": "",
+                "episode_index": 0,
+                "current_frame": 0,
+                "total_frames": 0,
+                "fps": 30,
+                "progress": 0.0,
+                "last_error": None,
+            }
+
+        status = self._dataset_player.status()
+        return {
+            "is_playing": status["active"],
+            "is_paused": status["paused"],
+            "dataset_path": status["dataset_path"],
+            "episode_index": status["episode_index"],
+            "current_frame": status["current_frame"],
+            "total_frames": status["total_frames"],
+            "fps": status["fps"],
+            "progress": status["progress"],
+            "last_error": status["last_error"],
+        }
+
     def _hardware_dataset_camera_sources(self) -> list[HardwareCameraSource]:
         camera_sources: list[HardwareCameraSource] = []
         for spec, camera in self._hw_streams.active_cameras():
@@ -688,23 +846,24 @@ class SessionOrchestrator:
             )
         return camera_sources
 
-    def _hw_recording_loop(self) -> None:
+    def _hw_recording_loop(self, recorder: _HardwareVideoRecorder) -> None:
         """Background thread: read from shared camera buffer and pipe BGR frames to ffmpeg."""
         import cv2
 
-        proc = self._hw_ffmpeg_proc
+        proc = recorder.proc
         last_frame = None
         while self._hw_recording_active:
-            frame = self._hw_camera.async_read(timeout_ms=50)
+            frame = recorder.camera.async_read(timeout_ms=50)
             if frame is None or frame is last_frame:
+                time.sleep(0.002)
                 continue
             last_frame = frame
             bgr = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
             try:
                 proc.stdin.write(bgr.tobytes())
-                self._hw_recorded_frame_count += 1
+                recorder.frame_count += 1
             except BrokenPipeError:
-                logger.warning("ffmpeg pipe closed unexpectedly")
+                logger.warning("ffmpeg pipe closed unexpectedly for %s", recorder.stream_id)
                 break
 
     def stop_hardware_camera_streaming(self) -> None:
@@ -948,18 +1107,17 @@ class SessionOrchestrator:
         if self._state == SessionState.IDLE:
             return True, "No session to stop"
 
-        self._pause_robots_before_stop("session stop")
+        self._hold_command_sources_before_stop("session stop")
         self._state = SessionState.STOPPING
 
-        # Finalize hardware data only after motion has been paused.
+        self._stop_dataset_action_playback()
+
+        # Finalize active recordings only after motion has been paused.
+        self._stop_sim_recording_before_shutdown()
         self.stop_hardware_dataset_recording()
 
         # Stop in reverse order (teleop first, then sim if running)
         teleop_result = self._pm.stop("teleop")
-
-        # Stop replay script if running
-        if self._pm.is_running("replay"):
-            self._pm.stop("replay")
 
         # Only stop sim if it was actually running
         if self._pm.is_running("sim"):
@@ -1089,7 +1247,7 @@ class SessionOrchestrator:
         if not self._settings_client:
             return False, "Session not running"
 
-        self._pause_robots_before_stop("recording stop")
+        self._hold_command_sources_before_stop("recording stop")
         res = self._settings_client.send_command(SimSettingsCommand.STOP_RECORDING)
         if res.error:
             return False, res.error
@@ -1098,15 +1256,36 @@ class SessionOrchestrator:
 
         return True, msg
 
-    def _pause_robots_before_stop(self, reason: str) -> None:
-        """Best-effort motion hold before finalizing recordings or shutting down."""
-        if self._state != SessionState.RUNNING:
+    def _hold_command_sources_before_stop(self, reason: str) -> None:
+        """Best-effort command hold before finalizing recordings or shutting down."""
+        if self._state not in (SessionState.RUNNING, SessionState.ERROR):
             return
 
-        logger.info("Pausing robot motion before %s", reason)
+        if self._dataset_player is not None:
+            self._dataset_player.pause()
+
+        logger.info("Stopping command sends before %s", reason)
+        ok, msg = self.send_teleop_command(Command.pause, use_handshake=False)
+        if not ok:
+            logger.warning("Failed to broadcast pause before %s: %s", reason, msg)
+
+        logger.info("Waiting for pause acknowledgments before %s", reason)
         ok, msg = self.send_teleop_command(Command.pause, use_handshake=True)
         if not ok:
-            logger.warning("Failed to pause robot motion before %s: %s", reason, msg)
+            logger.warning("Failed to confirm command hold before %s: %s", reason, msg)
+
+    def _stop_sim_recording_before_shutdown(self) -> None:
+        """Best-effort sim dataset finalization before stopping the sim process."""
+        if (
+            not self._settings_client
+            or not self._current_config
+            or not self._current_config.sim.enable_recording
+        ):
+            return
+
+        res = self._settings_client.send_command(SimSettingsCommand.STOP_RECORDING)
+        if res.error:
+            logger.warning("Failed to finalize sim recording before session stop: %s", res.error)
 
     def push_to_hub(self) -> tuple[bool, str]:
         """Push the current dataset to the Hugging Face Hub.
@@ -1169,8 +1348,13 @@ class SessionOrchestrator:
         """Get information about the current session."""
         return self._current_info
 
-    def start_playback(self, dataset_path: str, episode_index: int = 0) -> tuple[bool, str]:
-        """Start playback of an episode from a dataset.
+    def start_playback(
+        self,
+        dataset_path: str,
+        episode_index: int = 0,
+        trace_path: str | None = None,
+    ) -> tuple[bool, str]:
+        """Start playback of an episode as a teleop input source.
 
         Args:
             dataset_path: Path to the LeRobot dataset directory
@@ -1179,35 +1363,55 @@ class SessionOrchestrator:
         Returns:
             Tuple of (success, message)
         """
-        if not self._settings_client:
+        if self._state != SessionState.RUNNING or self._current_config is None:
             return False, "Session not running"
 
-        res = self._settings_client.send_command(
-            SimSettingsCommand.PLAYBACK_EPISODE,
-            payload={"dataset_path": dataset_path, "episode_index": episode_index},
+        teleop_config = self._current_config.teleop
+        return self._start_dataset_action_playback(
+            dataset_path=dataset_path,
+            robot_names=self._current_config.robot_names,
+            laterality=self._current_config.laterality,
+            teleop_host=teleop_config.host_address,
+            input_device=teleop_config.input_device,
+            episode_index=episode_index,
+            trace_path=trace_path,
         )
-        if res.error:
-            return False, res.error
-
-        duration = res.data.get("duration_sec", 0)
-        frames = res.data.get("total_frames", 0)
-        fps = res.data.get("fps", 30)
-        return True, f"Playing episode {episode_index}: {frames} frames @ {fps}fps ({duration:.1f}s)"
 
     def stop_playback(self) -> tuple[bool, str]:
-        """Stop the current playback.
+        """Stop the current playback input source.
 
         Returns:
             Tuple of (success, message)
         """
-        if not self._settings_client:
-            return False, "Session not running"
-
-        res = self._settings_client.send_command(SimSettingsCommand.STOP_PLAYBACK)
-        if res.error:
-            return False, res.error
-
+        if self._dataset_player is not None:
+            self._dataset_player.pause()
+            self.send_teleop_command(Command.pause, use_handshake=True)
+        self._stop_dataset_action_playback()
         return True, "Playback stopped"
+
+    def pause_playback(self) -> tuple[bool, str]:
+        """Pause the current playback."""
+        if self._dataset_player is None:
+            return False, "Playback not running"
+
+        self._dataset_player.pause()
+        ok, msg = self.send_teleop_command(Command.pause, use_handshake=True)
+        if not ok:
+            return True, f"Playback paused locally; robot pause command failed: {msg}"
+
+        return True, "Playback paused"
+
+    def resume_playback(self) -> tuple[bool, str]:
+        """Resume the current playback."""
+        if self._dataset_player is None:
+            return False, "Playback not running"
+
+        ok, msg = self.send_teleop_command(Command.resume, use_handshake=True)
+        if not ok:
+            return False, f"Robot resume failed; playback remains paused: {msg}"
+        self._dataset_player.resume()
+
+        return True, "Playback resumed"
 
     def get_playback_status(self) -> dict:
         """Get the current playback status.
@@ -1215,13 +1419,7 @@ class SessionOrchestrator:
         Returns:
             Dict with playback status info
         """
-        if not self._settings_client:
-            return {"error": "Session not running", "is_playing": False}
-
-        res = self._settings_client.send_command(SimSettingsCommand.GET_PLAYBACK_STATUS)
-        if res.error:
-            return {"error": res.error, "is_playing": False}
-        return res.data
+        return self._dataset_action_playback_status()
 
     def prepare_for_episode(self) -> tuple[bool, str]:
         """Pause robot in preparation for a new episode.
@@ -1270,7 +1468,9 @@ class SessionOrchestrator:
             if handshake_cmd:
                 return self.send_teleop_command_with_handshake(handshake_cmd)
 
-        if self._state != SessionState.RUNNING:
+        if self._state != SessionState.RUNNING and not (
+            command == Command.pause and self._state in (SessionState.ERROR, SessionState.STOPPING)
+        ):
             return False, "Session not running"
 
         import zmq
@@ -1331,7 +1531,9 @@ class SessionOrchestrator:
         )
         from beavr_network.network.handshake import HandshakeCoordinator
 
-        if self._state != SessionState.RUNNING:
+        if self._state != SessionState.RUNNING and not (
+            command == HandshakeCommand.PAUSE and self._state in (SessionState.ERROR, SessionState.STOPPING)
+        ):
             return False, "Session not running"
 
         # Send the command via the regular send_teleop_command first

@@ -235,6 +235,7 @@ class ProcessManager:
             enable_keyboard_broadcaster=False,  # Desktop handles keyboard input
             input_device=InputDevice(config.input_device) if config.input_device else None,
             remote_mode=config.remote_mode,
+            start_paused=config.start_paused,
             record_keypoints=config.record_keypoints,
             record_teleop_trace=config.record_teleop_trace,
             video_stream=config.video_stream,
@@ -306,40 +307,6 @@ class ProcessManager:
             msg = f"Failed to start {key}: {e}"
             logger.error(f"❌ {msg}")
             return False, msg
-
-    def start_replay(
-        self,
-        file: str,
-        side: str = "right",
-        loop: bool = True,
-    ) -> tuple[bool, str]:
-        """Start the beavr-replay script as a subprocess.
-
-        Args:
-            file: Path to the .npz recording file
-            side: Hand side to replay ("right" or "left")
-            loop: Whether to loop the replay indefinitely
-
-        Returns:
-            Tuple of (success, message)
-        """
-        key = "replay"
-        if self.is_running(key):
-            return False, "Replay already running"
-
-        cmd = [
-            sys.executable,
-            "-m",
-            "beavr_teleop.teleop.scripts.replay_input_frames",
-            "--file",
-            file,
-            "--side",
-            side,
-        ]
-        if loop:
-            cmd.append("--loop")
-
-        return self._launch(key, cmd)
 
     def stop(self, key: str, timeout: float = 5.0) -> tuple[bool, str]:
         """Stop a running process.

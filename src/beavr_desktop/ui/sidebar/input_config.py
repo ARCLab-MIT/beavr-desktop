@@ -36,13 +36,4 @@ def render_input_config():
         )
         st.caption(f"Auto-detected LAN IP: `{DEFAULT_TELEOP_HOST}`")
 
-    st.divider()
-    input_source = st.radio(
-        "Input Source",
-        options=["VR Headset", "Dataset Playback (no VR)"],
-        horizontal=True,
-        help="'Dataset Playback' skips VRDetector and plays the episode selected in the main playback panel.",
-    )
-    replay_mode = input_source == "Dataset Playback (no VR)"
-
-    return teleop_host, remote_mode, replay_mode
+    return teleop_host, remote_mode

@@ -169,8 +169,8 @@ class HardwareDatasetRecorder:
         self._last_camera_depth_frame_ids.clear()
         self._last_camera_frame_ids.clear()
         self._last_camera_timestamps_ns.clear()
-        self._camera_reused_counts = {name: 0 for name in self._camera_feature_names_cache}
-        self._camera_stale_counts = {name: 0 for name in self._camera_feature_names_cache}
+        self._camera_reused_counts = dict.fromkeys(self._camera_feature_names_cache, 0)
+        self._camera_stale_counts = dict.fromkeys(self._camera_feature_names_cache, 0)
         self._robot_signals = self._build_robot_signals()
         if not self._robot_signals:
             raise ValueError("No robot signals available for hardware dataset recording")
@@ -202,8 +202,8 @@ class HardwareDatasetRecorder:
                 copy_on_add=False,
             )
             self._wait_for_startup_data()
-            self._camera_reused_counts = {name: 0 for name in self._camera_feature_names_cache}
-            self._camera_stale_counts = {name: 0 for name in self._camera_feature_names_cache}
+            self._camera_reused_counts = dict.fromkeys(self._camera_feature_names_cache, 0)
+            self._camera_stale_counts = dict.fromkeys(self._camera_feature_names_cache, 0)
             self._recorder.start_episode(1)
             self._active = True
             self._started_at = time.monotonic()
@@ -412,7 +412,9 @@ class HardwareDatasetRecorder:
             return None
         return np.concatenate(vectors).astype(np.float32, copy=False)
 
-    def _collect_images(self, timeout_ms: float = 0) -> tuple[dict[str, np.ndarray], _CameraTiming] | tuple[None, None]:
+    def _collect_images(
+        self, timeout_ms: float = 0
+    ) -> tuple[dict[str, np.ndarray], _CameraTiming] | tuple[None, None]:
         if not self._camera_sources:
             return {}, _CameraTiming(age_ms={}, reused={}, stale={})
 
@@ -472,7 +474,9 @@ class HardwareDatasetRecorder:
                 self._camera_stale_counts[depth_video_name] += timing.stale[depth_video_name]
         return images, extras, timing
 
-    def _get_latest_frame_data(self, source: HardwareCameraSource, timeout_ms: float) -> _SnapshotFrameData | None:
+    def _get_latest_frame_data(
+        self, source: HardwareCameraSource, timeout_ms: float
+    ) -> _SnapshotFrameData | None:
         get_frame_data = getattr(source.camera, "get_frame_data", None)
         if callable(get_frame_data):
             frame_data = get_frame_data(timeout_ms=timeout_ms)
