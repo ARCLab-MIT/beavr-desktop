@@ -6,7 +6,6 @@ import streamlit as st
 
 from beavr_desktop.ui.sidebar.hub_config import render_hub_config
 from beavr_desktop.ui.sidebar.input_config import render_input_config
-from beavr_desktop.ui.sidebar.playback_config import render_playback_config
 from beavr_desktop.ui.sidebar.recording_config import render_recording_config
 from beavr_desktop.ui.sidebar.robot_config import render_robot_config
 from beavr_desktop.ui.sidebar.streaming_config import render_streaming_config
@@ -63,7 +62,6 @@ with st.sidebar:
     )
     recording_data = render_recording_config(hardware_mode=hardware_mode)
     hub_data = render_hub_config(status, recording_data["enable_recording"])
-    render_playback_config(status, recording_data["available_datasets"], recording_data["datasets_dir"])
 
 # Combine configuration for session control
 config_data = {
@@ -89,7 +87,13 @@ with col1:
     render_session_control(orchestrator, status, config_data)
     render_monitoring(orchestrator, status)
     render_streaming_view(orchestrator, status, hardware_mode=hardware_mode)
-    render_playback_view(orchestrator, status)
+    render_playback_view(
+        orchestrator,
+        status,
+        recording_data["available_datasets"],
+        recording_data["datasets_dir"],
+        hardware_mode=hardware_mode,
+    )
 
 with col2:
     render_component_status(

@@ -39,6 +39,8 @@ class HardwareCameraAdapter(Protocol):
 
     def async_read(self, timeout_ms: float = 200) -> np.ndarray | None: ...
 
+    def get_frame_data(self, timeout_ms: float = 200) -> Any | None: ...
+
     def read_depth(self, timeout_ms: int = 200) -> np.ndarray: ...
 
 
@@ -48,6 +50,7 @@ class CameraAdapterConfig:
     device: int | str
     resolution: tuple[int, int]
     fps: int
+    fourcc: str | None = "MJPG"
     record_depth: bool = False
 
 
@@ -87,6 +90,7 @@ class OpenCVCameraAdapter:
                 width=self._adapter_config.resolution[0],
                 height=self._adapter_config.resolution[1],
                 fps=self._adapter_config.fps,
+                fourcc=self._adapter_config.fourcc,
             )
         )
         self._camera.connect()
@@ -100,6 +104,15 @@ class OpenCVCameraAdapter:
         if self._camera is None:
             return None
         return self._camera.async_read(timeout_ms=timeout_ms)
+
+    def get_frame_data(self, timeout_ms: float = 200) -> Any | None:
+        if self._camera is None:
+            return None
+        frame_data = self._camera.get_frame_data(timeout_ms=0)
+        if frame_data is None:
+            self._camera.async_read(timeout_ms=timeout_ms)
+            frame_data = self._camera.get_frame_data(timeout_ms=0)
+        return frame_data
 
     def read_depth(self, timeout_ms: int = 200) -> np.ndarray:
         raise RuntimeError("OpenCV cameras do not provide raw depth frames")
@@ -156,6 +169,15 @@ class RealSenseCameraAdapter:
             return None
         return self._camera.async_read(timeout_ms=timeout_ms)
 
+    def get_frame_data(self, timeout_ms: float = 200) -> Any | None:
+        if self._camera is None:
+            return None
+        frame_data = self._camera.get_frame_data(timeout_ms=0)
+        if frame_data is None:
+            self._camera.async_read(timeout_ms=timeout_ms)
+            frame_data = self._camera.get_frame_data(timeout_ms=0)
+        return frame_data
+
     def read_depth(self, timeout_ms: int = 200) -> np.ndarray:
         if self._camera is None:
             raise RuntimeError("RealSense camera is not connected")
@@ -182,6 +204,7 @@ def create_camera_adapter(
     device: int | str,
     resolution: tuple[int, int],
     fps: int,
+    fourcc: str | None = "MJPG",
     record_depth: bool = False,
 ) -> HardwareCameraAdapter:
     config = CameraAdapterConfig(
@@ -189,6 +212,7 @@ def create_camera_adapter(
         device=device,
         resolution=resolution,
         fps=fps,
+        fourcc=fourcc,
         record_depth=record_depth,
     )
     if config.camera_type == CAMERA_TYPE_REALSENSE:

@@ -86,6 +86,24 @@ def render_session_control(orchestrator, status, config_data):
     start_disabled = status.state not in (SessionState.IDLE, SessionState.ERROR)
     replay_mode = config_data.get("replay_mode", False)
     streaming_cfg = config_data["streaming"]
+    playback_cfg = config_data["recording"]
+    available_playback_datasets = playback_cfg.get("available_datasets", [])
+    datasets_dir = playback_cfg.get("datasets_dir")
+    selected_playback_dataset = st.session_state.get("playback_dataset_select")
+    if not selected_playback_dataset and available_playback_datasets:
+        selected_playback_dataset = available_playback_datasets[0]
+    playback_dataset_path = (
+        str(datasets_dir / selected_playback_dataset)
+        if datasets_dir and selected_playback_dataset
+        else st.session_state.get("playback_dataset_path", "")
+    )
+    playback_episode = int(
+        st.session_state.get(
+            "playback_episode_select",
+            st.session_state.get("playback_episode", 0),
+        )
+    )
+    dataset_playback_mode = replay_mode and not hardware_mode
 
     # Check if VR is needed (skipped entirely in replay mode)
     needs_vr = not replay_mode and (
@@ -130,6 +148,13 @@ def render_session_control(orchestrator, status, config_data):
             start_disabled = True
             if st.button("Check Connection", key="check_vr"):
                 st.rerun()
+
+    if replay_mode and hardware_mode and not start_disabled:
+        st.warning("Dataset playback is only available in Simulation mode.")
+        start_disabled = True
+    elif dataset_playback_mode and not playback_dataset_path and not start_disabled:
+        st.warning("Select a dataset in Episode Playback before starting.")
+        start_disabled = True
 
     if streaming_cfg["enable_streaming"] and not start_disabled:
         if hardware_mode and not streaming_cfg.get("camera_streams"):
@@ -192,6 +217,7 @@ def render_session_control(orchestrator, status, config_data):
                     s_cfg = config_data["streaming"]
                     r_cfg = config_data["recording"]
                     h_cfg = config_data["hub"]
+                    enable_sim_recording = r_cfg["enable_recording"] and not dataset_playback_mode
                     teleop_config = TeleopClientConfig(
                         host_address=teleop_host,
                         robot_interface=True,
@@ -216,22 +242,22 @@ def render_session_control(orchestrator, status, config_data):
                             stream_resolution=s_cfg["stream_resolution"],
                             stream_fps=s_cfg["stream_fps"],
                             stream_bitrate=s_cfg["stream_bitrate"],
-                            enable_recording=r_cfg["enable_recording"],
+                            enable_recording=enable_sim_recording,
                             dataset_dir=r_cfg["dataset_dir"]
-                            if r_cfg["enable_recording"] and not r_cfg["resume_recording"]
+                            if enable_sim_recording and not r_cfg["resume_recording"]
                             else None,
                             resume_dataset=r_cfg["resume_dataset_path"]
-                            if r_cfg["enable_recording"] and r_cfg["resume_recording"]
+                            if enable_sim_recording and r_cfg["resume_recording"]
                             else None,
                             repo_id=(
                                 r_cfg["resume_repo_id"]
                                 if r_cfg["resume_source"] == "HF Hub"
                                 else h_cfg["hf_repo_id"]
                             )
-                            if r_cfg["enable_recording"]
+                            if enable_sim_recording
                             else None,
                             max_episodes=r_cfg["max_episodes"]
-                            if r_cfg["enable_recording"] and r_cfg["max_episodes"] > 0
+                            if enable_sim_recording and r_cfg["max_episodes"] > 0
                             else None,
                         )
                     else:
@@ -247,20 +273,20 @@ def render_session_control(orchestrator, status, config_data):
                     )
                     if success:
                         st.success(msg)
-                        # Launch replay script in any mode when replay is enabled
-                        if replay_mode:
-                            replay_ok, replay_msg = orchestrator.start_replay_script(
-                                side=config_data["selected_laterality"].name,
+                        if dataset_playback_mode:
+                            playback_ok, playback_msg = orchestrator.start_playback(
+                                playback_dataset_path,
+                                playback_episode,
                             )
-                            if replay_ok:
-                                st.info("Replay started from /tmp/beavr_keypoints.npz")
+                            if playback_ok:
+                                st.info(f"▶️ {playback_msg}")
                             else:
-                                st.warning(f"Replay script: {replay_msg}")
+                                st.error(f"Playback failed: {playback_msg}")
                         # Recording and streaming only available in simulation mode
                         if not hardware_mode:
                             r_cfg = config_data["recording"]
                             s_cfg = config_data["streaming"]
-                            st.session_state["recording_session_active"] = r_cfg["enable_recording"]
+                            st.session_state["recording_session_active"] = enable_sim_recording
                             st.session_state["stream_resolution"] = s_cfg["stream_resolution"]
                             st.session_state["sim_streaming_enabled"] = s_cfg["enable_streaming"]
                             st.session_state["sim_stream_cameras"] = s_cfg.get("stream_cameras")

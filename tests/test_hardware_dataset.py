@@ -1,8 +1,11 @@
 import time
+from types import SimpleNamespace
 
 import numpy as np
 from beavr_configs.core.enums import ControlMode, HandSide
 from beavr_configs.robots import load_robot_config
+from beavr_configs.teleop.definitions import ROBOT_DIAGNOSTICS
+from beavr_configs.teleop.diagnostics import RobotCommandStatus
 
 from beavr_desktop.session.hardware_dataset import (
     HardwareCameraSource,
@@ -39,15 +42,51 @@ class _FakeSubscriber:
 
 
 class _FakeCamera:
-    def __init__(self, *, depth=None):
+    def __init__(
+        self,
+        *,
+        depth=None,
+        advance_frames=True,
+        fail_on_read_depth=False,
+        missing_after=None,
+    ):
         self._frame = np.zeros((4, 5, 3), dtype=np.uint8)
         self._depth = depth
+        self._advance_frames = advance_frames
+        self._fail_on_read_depth = fail_on_read_depth
+        self._missing_after = missing_after
+        self._frame_data_calls = 0
+        self._frame_id = 0
+        self._timestamp_ns = time.monotonic_ns()
+        self.read_depth_calls = 0
 
     def async_read(self, timeout_ms=50):
+        self._advance()
         return self._frame
 
+    def get_frame_data(self, timeout_ms=50):
+        if self._missing_after is not None and self._frame_data_calls >= self._missing_after:
+            return None
+        self._frame_data_calls += 1
+        self._advance()
+        extras = {"depth": self._depth} if self._depth is not None else None
+        return SimpleNamespace(
+            image=self._frame,
+            timestamp_ns=self._timestamp_ns,
+            frame_id=self._frame_id,
+            extras=extras,
+        )
+
     def read_depth(self, timeout_ms=50):
+        self.read_depth_calls += 1
+        if self._fail_on_read_depth:
+            raise AssertionError("read_depth() should not be called by the recorder hot path")
         return self._depth
+
+    def _advance(self):
+        if self._advance_frames:
+            self._frame_id += 1
+            self._timestamp_ns = time.monotonic_ns()
 
 
 class _FakeRecorder:
@@ -129,14 +168,84 @@ def test_hardware_dataset_recorder_samples_robot_signals_and_cameras():
     assert fake_recorder.kwargs["action_dim"] == 7
     assert fake_recorder.kwargs["camera_names"] == ["front"]
     assert fake_recorder.kwargs["image_size"] == (4, 5)
+    assert fake_recorder.kwargs["drop_when_full"] is False
+    assert fake_recorder.kwargs["copy_on_add"] is False
+    assert fake_recorder.kwargs["max_queue_size"] >= 300
     assert fake_recorder.frames
     state, action, images, extras = fake_recorder.frames[0]
     assert state.shape == (7,)
     assert action.shape == (7,)
     assert images["front"].shape == (4, 5, 3)
-    assert extras == {}
+    assert np.array_equal(extras["observation.teleop.motion_valid"], np.ones(1, dtype=np.uint8))
+    assert np.array_equal(extras["observation.teleop.xarm_error_code"], np.zeros(1, dtype=np.int32))
+    assert np.array_equal(extras["observation.teleop.rebase_event"], np.zeros(1, dtype=np.uint8))
     assert fake_recorder.finalized
     assert all(subscriber.stopped for subscriber in subscribers)
+
+
+def test_hardware_dataset_recorder_writes_motion_diagnostics():
+    _FakeRecorder.instances.clear()
+
+    fault_status = RobotCommandStatus(
+        ok=False,
+        faulted=True,
+        status_code=1,
+        xarm_error_code=31,
+        xarm_warn_code=0,
+        mode=0,
+        state=4,
+        message="collision current",
+        rebase_event=True,
+    )
+
+    def subscriber_factory(host, port, topic, *, serializer):
+        if topic == ROBOT_DIAGNOSTICS:
+            return _FakeSubscriber(fault_status.to_json_bytes())
+        return _FakeSubscriber(_FakeJointState(np.full(7, float(port), dtype=np.float32)))
+
+    recorder = HardwareDatasetRecorder(
+        dataset_dir="/tmp/beavr-test-hardware-diagnostics-dataset",
+        robot_names=["arm_xarm7"],
+        laterality=HandSide.right,
+        camera_sources=[
+            HardwareCameraSource(
+                name="front",
+                label="Front",
+                camera=_FakeCamera(),
+                image_size=(4, 5),
+            )
+        ],
+        fps=100,
+        recorder_factory=lambda **kwargs: _FakeRecorder(**kwargs),
+        subscriber_factory=subscriber_factory,
+        teleop_host="127.0.0.1",
+        input_device="vr",
+    )
+
+    recorder.start()
+    deadline = time.monotonic() + 1.0
+    while recorder.status()["frame_count"] == 0 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    recorder.stop()
+
+    fake_recorder = _FakeRecorder.instances[-1]
+    extra_features = fake_recorder.kwargs["extra_features"]
+    assert extra_features["observation.teleop.motion_valid"]["dtype"] == "uint8"
+    assert extra_features["observation.teleop.xarm_error_code"]["dtype"] == "int32"
+    assert extra_features["observation.teleop.sample_time_s"]["dtype"] == "float32"
+    assert extra_features["observation.teleop.loop_duration_ms"]["dtype"] == "float32"
+    assert extra_features["observation.teleop.timing_valid"]["dtype"] == "uint8"
+    assert extra_features["observation.teleop.camera_age_ms"]["shape"] == (1,)
+    assert extra_features["observation.teleop.camera_reused"]["dtype"] == "uint8"
+    _, _, _, extras = fake_recorder.frames[0]
+    assert np.array_equal(extras["observation.teleop.motion_valid"], np.array([0], dtype=np.uint8))
+    assert np.array_equal(extras["observation.teleop.xarm_error_code"], np.array([31], dtype=np.int32))
+    assert np.array_equal(extras["observation.teleop.rebase_event"], np.array([1], dtype=np.uint8))
+    assert extras["observation.teleop.sample_time_s"].shape == (1,)
+    assert extras["observation.teleop.loop_duration_ms"].shape == (1,)
+    assert extras["observation.teleop.camera_age_ms"].shape == (1,)
+    assert extras["observation.teleop.camera_reused"].shape == (1,)
+    assert extras["observation.teleop.timing_valid"].shape == (1,)
 
 
 def test_hardware_dataset_recorder_adds_raw_depth_extra_feature():
@@ -227,6 +336,125 @@ def test_hardware_dataset_recorder_adds_depth_heatmap_video_when_enabled():
     assert images["front.depth_heatmap"].shape == (4, 5, 3)
     assert images["front.depth_heatmap"].dtype == np.uint8
     assert np.count_nonzero(images["front.depth_heatmap"]) > 0
+    assert np.array_equal(extras["observation.depths.front"], depth)
+
+
+def test_hardware_dataset_recorder_reuses_latest_camera_frame_at_target_rate():
+    _FakeRecorder.instances.clear()
+
+    def subscriber_factory(host, port, topic, *, serializer):
+        return _FakeSubscriber(_FakeJointState(np.full(7, float(port), dtype=np.float32)))
+
+    recorder = HardwareDatasetRecorder(
+        dataset_dir="/tmp/beavr-test-hardware-timebase-dataset",
+        robot_names=["arm_xarm7"],
+        laterality=HandSide.right,
+        camera_sources=[
+            HardwareCameraSource(
+                name="front",
+                label="Front",
+                camera=_FakeCamera(advance_frames=False),
+                image_size=(4, 5),
+            )
+        ],
+        fps=30,
+        recorder_factory=lambda **kwargs: _FakeRecorder(**kwargs),
+        subscriber_factory=subscriber_factory,
+        teleop_host="127.0.0.1",
+        input_device="vr",
+    )
+
+    recorder.start()
+    time.sleep(0.18)
+    status = recorder.status()
+    recorder.stop()
+
+    fake_recorder = _FakeRecorder.instances[-1]
+    assert status["target_fps"] == 30
+    assert len(fake_recorder.frames) >= 3
+    reused_values = [
+        int(frame[3]["observation.teleop.camera_reused"][0])
+        for frame in fake_recorder.frames
+    ]
+    assert any(value == 1 for value in reused_values)
+
+
+def test_hardware_dataset_recorder_reuses_cache_when_camera_has_no_new_snapshot():
+    _FakeRecorder.instances.clear()
+
+    def subscriber_factory(host, port, topic, *, serializer):
+        return _FakeSubscriber(_FakeJointState(np.full(7, float(port), dtype=np.float32)))
+
+    recorder = HardwareDatasetRecorder(
+        dataset_dir="/tmp/beavr-test-hardware-cached-camera-dataset",
+        robot_names=["arm_xarm7"],
+        laterality=HandSide.right,
+        camera_sources=[
+            HardwareCameraSource(
+                name="front",
+                label="Front",
+                camera=_FakeCamera(missing_after=1),
+                image_size=(4, 5),
+            )
+        ],
+        fps=30,
+        recorder_factory=lambda **kwargs: _FakeRecorder(**kwargs),
+        subscriber_factory=subscriber_factory,
+        teleop_host="127.0.0.1",
+        input_device="vr",
+    )
+
+    recorder.start()
+    time.sleep(0.12)
+    recorder.stop()
+
+    fake_recorder = _FakeRecorder.instances[-1]
+    assert len(fake_recorder.frames) >= 2
+    assert all(
+        int(frame[3]["observation.teleop.camera_reused"][0]) == 1
+        for frame in fake_recorder.frames
+    )
+
+
+def test_hardware_dataset_recorder_depth_uses_latest_frame_bundle_not_blocking_read():
+    _FakeRecorder.instances.clear()
+
+    def subscriber_factory(host, port, topic, *, serializer):
+        return _FakeSubscriber(_FakeJointState(np.full(7, float(port), dtype=np.float32)))
+
+    depth = np.arange(20, dtype=np.uint16).reshape(4, 5)
+    camera = _FakeCamera(depth=depth, fail_on_read_depth=True)
+    recorder = HardwareDatasetRecorder(
+        dataset_dir="/tmp/beavr-test-hardware-depth-bundle-dataset",
+        robot_names=["arm_xarm7"],
+        laterality=HandSide.right,
+        camera_sources=[
+            HardwareCameraSource(
+                name="front",
+                label="Front",
+                camera=camera,
+                image_size=(4, 5),
+                record_depth=True,
+                depth_name="front",
+                depth_size=(4, 5),
+            )
+        ],
+        fps=30,
+        recorder_factory=lambda **kwargs: _FakeRecorder(**kwargs),
+        subscriber_factory=subscriber_factory,
+        teleop_host="127.0.0.1",
+        input_device="vr",
+    )
+
+    recorder.start()
+    deadline = time.monotonic() + 1.0
+    while recorder.status()["frame_count"] == 0 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    recorder.stop()
+
+    fake_recorder = _FakeRecorder.instances[-1]
+    assert camera.read_depth_calls == 0
+    _, _, _, extras = fake_recorder.frames[0]
     assert np.array_equal(extras["observation.depths.front"], depth)
 
 

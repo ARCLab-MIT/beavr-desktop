@@ -39,10 +39,10 @@ def render_input_config():
     st.divider()
     input_source = st.radio(
         "Input Source",
-        options=["VR Headset", "Replay (no VR)"],
+        options=["VR Headset", "Dataset Playback (no VR)"],
         horizontal=True,
-        help="'Replay' skips VRDetector — run beavr-replay to inject recorded keypoints.",
+        help="'Dataset Playback' skips VRDetector and plays the episode selected in the main playback panel.",
     )
-    replay_mode = input_source == "Replay (no VR)"
+    replay_mode = input_source == "Dataset Playback (no VR)"
 
     return teleop_host, remote_mode, replay_mode

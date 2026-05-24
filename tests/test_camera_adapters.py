@@ -1,4 +1,35 @@
+from types import SimpleNamespace
+
 from beavr_desktop.session.cameras import adapters
+
+
+def test_opencv_adapter_requests_mjpg_for_hardware_cameras(monkeypatch):
+    import beavr_teleop.teleop.cameras as cameras
+
+    captured_configs = []
+
+    class FakeOpenCVCamera:
+        stats = SimpleNamespace()
+        width = 640
+        height = 480
+
+        def __init__(self, config):
+            captured_configs.append(config)
+
+        def connect(self):
+            pass
+
+    monkeypatch.setattr(cameras, "OpenCVCamera", FakeOpenCVCamera)
+
+    adapter = adapters.create_camera_adapter(
+        camera_type=adapters.CAMERA_TYPE_OPENCV,
+        device="/dev/video7",
+        resolution=(640, 480),
+        fps=30,
+    )
+    adapter.connect()
+
+    assert captured_configs[-1].fourcc == "MJPG"
 
 
 def test_discover_hardware_cameras_prefers_realsense_sdk_over_v4l2_nodes(monkeypatch):

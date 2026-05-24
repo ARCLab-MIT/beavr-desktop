@@ -20,15 +20,24 @@ def _render_hardware_recording_view(orchestrator) -> None:
 
     if dataset_status["active"]:
         st.markdown(f"🔴 **LeRobot Dataset** → `{dataset_status['dataset_dir']}`")
-        d_col1, d_col2, d_col3, d_col4 = st.columns(4)
+        d_col1, d_col2, d_col3, d_col4, d_col5, d_col6 = st.columns(6)
         with d_col1:
             st.metric("Dataset Frames", dataset_status["frame_count"])
         with d_col2:
-            st.metric("Dataset FPS", f"{dataset_status['fps']:.1f}")
+            st.metric("Measured FPS", f"{dataset_status['fps']:.1f}")
         with d_col3:
-            st.metric("Skipped", dataset_status["skipped_frame_count"])
+            st.metric("Target FPS", f"{dataset_status.get('target_fps', 0):.0f}")
         with d_col4:
+            st.metric("Timing Invalid", dataset_status.get("timing_invalid_count", 0))
+        with d_col5:
             st.metric("Queue", dataset_status["queue_size"])
+        with d_col6:
+            st.metric("Dropped", dataset_status.get("dropped_frame_count", 0))
+        if dataset_status.get("schedule_lag_count", 0) or dataset_status.get("skipped_frame_count", 0):
+            st.caption(
+                f"Schedule lag frames: {dataset_status.get('schedule_lag_count', 0)} | "
+                f"Skipped frames: {dataset_status.get('skipped_frame_count', 0)}"
+            )
         if dataset_status["last_error"]:
             st.warning(dataset_status["last_error"])
 

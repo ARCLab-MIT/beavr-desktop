@@ -649,11 +649,18 @@ class SessionOrchestrator:
                 "dataset_dir": self._hw_dataset_output_path,
                 "frame_count": 0,
                 "skipped_frame_count": 0,
+                "startup_skip_count": 0,
                 "elapsed_s": 0.0,
                 "fps": 0.0,
+                "target_fps": 0.0,
                 "queue_size": 0,
                 "camera_count": 0,
                 "robot_count": 0,
+                "timing_invalid_count": 0,
+                "schedule_lag_count": 0,
+                "camera_reused_counts": {},
+                "camera_stale_counts": {},
+                "last_loop_duration_ms": 0.0,
                 "last_error": None,
             }
         return self._hw_dataset_recorder.status()
@@ -675,8 +682,8 @@ class SessionOrchestrator:
                     depth_name=source_name if record_depth else None,
                     depth_size=(height, width) if record_depth else None,
                     depth_metadata=_depth_metadata_for_spec(spec) if record_depth else None,
-                    record_depth_video=record_depth,
-                    depth_video_name=f"{source_name}.depth_heatmap" if record_depth else None,
+                    record_depth_video=False,
+                    depth_video_name=None,
                 )
             )
         return camera_sources
@@ -941,9 +948,10 @@ class SessionOrchestrator:
         if self._state == SessionState.IDLE:
             return True, "No session to stop"
 
+        self._pause_robots_before_stop("session stop")
         self._state = SessionState.STOPPING
 
-        # Stop hardware dataset recording while teleop/camera data is still available.
+        # Finalize hardware data only after motion has been paused.
         self.stop_hardware_dataset_recording()
 
         # Stop in reverse order (teleop first, then sim if running)
@@ -1080,16 +1088,25 @@ class SessionOrchestrator:
         """
         if not self._settings_client:
             return False, "Session not running"
+
+        self._pause_robots_before_stop("recording stop")
         res = self._settings_client.send_command(SimSettingsCommand.STOP_RECORDING)
         if res.error:
             return False, res.error
         finalized = res.data.get("finalized", False)
         msg = "Recording stopped and dataset finalized" if finalized else "Recording stopped"
 
-        # Ensure robot is paused after stopping recording
-        self.send_teleop_command(Command.pause, use_handshake=True)
-
         return True, msg
+
+    def _pause_robots_before_stop(self, reason: str) -> None:
+        """Best-effort motion hold before finalizing recordings or shutting down."""
+        if self._state != SessionState.RUNNING:
+            return
+
+        logger.info("Pausing robot motion before %s", reason)
+        ok, msg = self.send_teleop_command(Command.pause, use_handshake=True)
+        if not ok:
+            logger.warning("Failed to pause robot motion before %s: %s", reason, msg)
 
     def push_to_hub(self) -> tuple[bool, str]:
         """Push the current dataset to the Hugging Face Hub.
