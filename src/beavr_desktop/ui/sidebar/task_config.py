@@ -17,10 +17,12 @@ def render_task_config() -> dict:
     if mode == "Simulation":
         # Scene selector (only in simulation mode)
         available_scenes = list_scenes()
+        default_scene = "scene_shell_game"
+        default_index = available_scenes.index(default_scene) if default_scene in available_scenes else 0
         selected_scene_str = st.selectbox(
             "🎯 Active Task",
             available_scenes,
-            index=0,
+            index=default_index,
             format_func=lambda x: x.replace("_", " ").title(),
             help="Select the environment and task rules to load",
         )
