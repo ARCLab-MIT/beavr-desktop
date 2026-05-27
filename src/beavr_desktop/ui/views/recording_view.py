@@ -42,13 +42,13 @@ def _render_hardware_recording_view(orchestrator) -> None:
             st.warning(dataset_status["last_error"])
 
     if video_status["active"]:
-        outputs = video_status.get("outputs") or st.session_state.get("hw_video_output_paths") or {}
+        outputs = video_status.get("outputs") or {}
         if outputs:
             st.markdown(f"🔴 **Debug Video** → {len(outputs)} active camera(s)")
             for output_path in outputs.values():
                 st.caption(f"`{output_path}`")
         else:
-            output_path = st.session_state.get("hw_video_output_path") or video_status["output_path"]
+            output_path = video_status["output_path"]
             st.markdown(f"🔴 **Debug Video** → `{output_path}`")
         v_col1, v_col2, v_col3 = st.columns(3)
         with v_col1:

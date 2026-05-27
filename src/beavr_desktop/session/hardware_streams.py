@@ -184,10 +184,6 @@ class HardwareCameraStreamStatus:
     modalities: tuple[str, ...] = (MODALITY_RGB,)
     record_depth: bool = False
 
-    @property
-    def stream_url(self) -> str:
-        return f"http://localhost:{self.http_port}"
-
 
 @dataclass
 class _HardwareCameraRuntime:
@@ -208,21 +204,11 @@ class HardwareCameraStreamManager:
         self._known_specs: dict[str, HardwareCameraStreamSpec] = {}
         self._last_errors: dict[str, str] = {}
 
-    @property
-    def active_stream_ids(self) -> tuple[str, ...]:
-        return tuple(self._streams.keys())
-
     def is_running(self, stream_id: str | None = None) -> bool:
         if stream_id is not None:
             runtime = self._streams.get(stream_id)
             return bool(runtime and runtime.thread.is_alive())
         return any(runtime.thread.is_alive() for runtime in self._streams.values())
-
-    def first_camera(self) -> Any | None:
-        for runtime in self._streams.values():
-            if runtime.thread.is_alive():
-                return runtime.camera
-        return None
 
     def active_cameras(self) -> list[tuple[HardwareCameraStreamSpec, Any]]:
         """Return active cameras in user-selected stream order."""

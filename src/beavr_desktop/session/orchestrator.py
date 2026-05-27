@@ -201,13 +201,9 @@ class SessionOrchestrator:
         self._settings_client: SimSettingsClient | None = None
 
         self._hw_streams = HardwareCameraStreamManager(self.ensure_livekit_server)
-        self._hw_camera = None
 
         # Hardware video recording
-        self._hw_ffmpeg_proc = None
-        self._hw_recording_thread = None
         self._hw_recording_active = False
-        self._hw_video_output_path: str | None = None
         self._hw_recorded_frame_count = 0
         self._hw_recording_started_at: float | None = None
         self._hw_video_recorders: dict[str, _HardwareVideoRecorder] = {}
@@ -472,9 +468,7 @@ class SessionOrchestrator:
         livekit_node_ip: str | None = None,
     ) -> tuple[bool, str]:
         """Start one or more hardware camera streams independently of teleop."""
-        success, message = self._hw_streams.start_streams(stream_specs, livekit_node_ip=livekit_node_ip)
-        self._hw_camera = self._hw_streams.first_camera()
-        return success, message
+        return self._hw_streams.start_streams(stream_specs, livekit_node_ip=livekit_node_ip)
 
     def hardware_camera_stream_statuses(self) -> list[HardwareCameraStreamStatus]:
         """Get status for active hardware camera streams."""
@@ -566,8 +560,6 @@ class SessionOrchestrator:
             return False, f"Failed to start ffmpeg: {e}"
 
         self._hw_video_recorders = {recorder.stream_id: recorder for recorder in recorders}
-        self._hw_ffmpeg_proc = recorders[0].proc if recorders else None
-        self._hw_video_output_path = recorders[0].output_path if recorders else None
         self._hw_recorded_frame_count = 0
         self._hw_recording_started_at = time.monotonic()
         self._hw_recording_active = True
@@ -579,7 +571,6 @@ class SessionOrchestrator:
                 name=f"HardwareVideoRecorder-{recorder.stream_id}",
             )
             recorder.thread.start()
-        self._hw_recording_thread = recorders[0].thread if recorders else None
 
         outputs = ", ".join(recorder.output_path for recorder in recorders)
         logger.info("🔴 Hardware debug video recording → %s", outputs)
@@ -606,8 +597,6 @@ class SessionOrchestrator:
             logger.info("🔴 Hardware debug video saved → %s", recorder.output_path)
         self._hw_recorded_frame_count = sum(recorder.frame_count for recorder in recorders)
         self._hw_video_recorders = {}
-        self._hw_ffmpeg_proc = None
-        self._hw_recording_thread = None
         self._hw_recording_started_at = None
 
     def hardware_video_recording_status(self) -> dict:
@@ -635,7 +624,7 @@ class SessionOrchestrator:
         ]
         return {
             "active": self._hw_recording_active,
-            "output_path": self._hw_video_output_path,
+            "output_path": recorders[0].output_path if recorders else None,
             "outputs": {recorder.stream_id: recorder.output_path for recorder in recorders},
             "cameras": cameras,
             "camera_count": len(recorders),
@@ -869,7 +858,6 @@ class SessionOrchestrator:
     def stop_hardware_camera_streaming(self) -> None:
         """Stop hardware camera streaming."""
         self._hw_streams.stop_all()
-        self._hw_camera = None
         logger.info("📹 Hardware camera streaming stopped")
 
     @property

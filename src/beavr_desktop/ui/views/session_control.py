@@ -33,7 +33,6 @@ class _SessionStartTask:
     pending_playback: dict[str, Any] | None = None
     pending_live_resume: bool = False
     selected_mobile: str | None = None
-    thread: threading.Thread | None = None
 
 
 def _make_replay_trace_path() -> str:
@@ -117,9 +116,6 @@ def _run_session_start_task(
                         if rec_ok:
                             task.infos.append(f"Debug video: {rec_msg}")
                             task.updates["recording_session_active"] = True
-                            video_status = orchestrator.hardware_video_recording_status()
-                            task.updates["hw_video_output_path"] = video_status.get("output_path")
-                            task.updates["hw_video_output_paths"] = video_status.get("outputs", {})
                         else:
                             task.warnings.append(f"Video recording failed: {rec_msg}")
                 else:
@@ -156,7 +152,6 @@ def _run_session_start_task(
                     if dataset_ok:
                         task.infos.append(f"Dataset: {dataset_msg}")
                         task.updates["recording_session_active"] = True
-                        task.updates["hw_dataset_output_path"] = dataset_dir
                     else:
                         task.error = f"Dataset recording failed: {dataset_msg}"
 
@@ -223,8 +218,6 @@ def _start_playback_if_pending(orchestrator, status) -> None:
     )
     if playback_ok:
         st.toast(playback_msg)
-        if pending.get("trace_path"):
-            st.session_state["replay_trace_output_path"] = pending["trace_path"]
     else:
         st.error(f"Playback failed: {playback_msg}")
 
@@ -527,7 +520,6 @@ def render_session_control(orchestrator, status, config_data):
                         "record_video": record_video,
                     },
                 )
-                task.thread = thread
                 st.session_state["session_start_task"] = task
                 thread.start()
                 st.rerun()

@@ -11,7 +11,7 @@ import tempfile
 import weakref
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from beavr_configs.network.discovery import SimDiscovery
@@ -87,9 +87,6 @@ class ProcessManager:
     - Uses process groups for reliable child process cleanup
     """
 
-    # Track all instances for global cleanup
-    _instances: ClassVar[weakref.WeakSet[ProcessManager]] = weakref.WeakSet()
-
     def __init__(self):
         """Initialize the process manager."""
         self._processes: dict[str, subprocess.Popen] = {}
@@ -98,7 +95,6 @@ class ProcessManager:
 
         # Register this instance for cleanup
         _active_managers.add(self)
-        ProcessManager._instances.add(self)
 
         # Also handle SIGTERM/SIGINT for graceful shutdown
         self._original_sigterm = signal.getsignal(signal.SIGTERM)
