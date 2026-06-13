@@ -34,11 +34,18 @@ logger = logging.getLogger(__name__)
 
 def _depth_metadata_for_spec(spec: HardwareCameraStreamSpec) -> dict[str, str]:
     source = "realsense_sdk" if spec.camera_type == CAMERA_TYPE_REALSENSE else spec.camera_type
-    return {
+    metadata = {
         "camera.type": spec.camera_type,
         "depth.source": source,
         "depth.format": "z16",
+        "depth.aligned_to_color": str(bool(spec.align_depth_to_color)).lower(),
+        "confidence.source": "sdk_or_depth_validity",
     }
+    if spec.camera_profile:
+        metadata["camera.profile"] = spec.camera_profile
+    if spec.advanced_config_path:
+        metadata["realsense.advanced_config_path"] = spec.advanced_config_path
+    return metadata
 
 
 def _safe_output_slug(value: str) -> str:
@@ -203,9 +210,9 @@ class SessionOrchestrator:
         self._hw_streams = HardwareCameraStreamManager(self.ensure_livekit_server)
 
         # Hardware video recording
-        self._hw_recording_active = False
+        self._hw_video_recording_active = False
         self._hw_recorded_frame_count = 0
-        self._hw_recording_started_at: float | None = None
+        self._hw_video_recording_started_at: float | None = None
         self._hw_video_recorders: dict[str, _HardwareVideoRecorder] = {}
 
         # Hardware LeRobot dataset recording
@@ -488,7 +495,7 @@ class SessionOrchestrator:
         """
         import shutil
 
-        if self._hw_recording_active:
+        if self._hw_video_recording_active:
             return False, "Already recording"
         active_cameras = self._hw_streams.active_cameras()
         if not active_cameras:
@@ -561,11 +568,11 @@ class SessionOrchestrator:
 
         self._hw_video_recorders = {recorder.stream_id: recorder for recorder in recorders}
         self._hw_recorded_frame_count = 0
-        self._hw_recording_started_at = time.monotonic()
-        self._hw_recording_active = True
+        self._hw_video_recording_started_at = time.monotonic()
+        self._hw_video_recording_active = True
         for recorder in recorders:
             recorder.thread = threading.Thread(
-                target=self._hw_recording_loop,
+                target=self._hw_video_recording_loop,
                 args=(recorder,),
                 daemon=True,
                 name=f"HardwareVideoRecorder-{recorder.stream_id}",
@@ -578,7 +585,7 @@ class SessionOrchestrator:
 
     def stop_hardware_video_recording(self) -> None:
         """Stop hardware debug video recording and finalize the MP4 files."""
-        self._hw_recording_active = False
+        self._hw_video_recording_active = False
         recorders = list(self._hw_video_recorders.values())
         for recorder in recorders:
             if recorder.thread:
@@ -597,13 +604,13 @@ class SessionOrchestrator:
             logger.info("🔴 Hardware debug video saved → %s", recorder.output_path)
         self._hw_recorded_frame_count = sum(recorder.frame_count for recorder in recorders)
         self._hw_video_recorders = {}
-        self._hw_recording_started_at = None
+        self._hw_video_recording_started_at = None
 
     def hardware_video_recording_status(self) -> dict:
         """Return lightweight hardware video recording progress for the UI."""
         elapsed_s = (
-            time.monotonic() - self._hw_recording_started_at
-            if self._hw_recording_started_at is not None
+            time.monotonic() - self._hw_video_recording_started_at
+            if self._hw_video_recording_started_at is not None
             else 0.0
         )
         recorders = list(self._hw_video_recorders.values())
@@ -623,7 +630,7 @@ class SessionOrchestrator:
             for recorder in recorders
         ]
         return {
-            "active": self._hw_recording_active,
+            "active": self._hw_video_recording_active,
             "output_path": recorders[0].output_path if recorders else None,
             "outputs": {recorder.stream_id: recorder.output_path for recorder in recorders},
             "cameras": cameras,
@@ -671,6 +678,8 @@ class SessionOrchestrator:
             return False, "No dataset directory configured"
 
         camera_sources = self._hardware_dataset_camera_sources()
+        if not camera_sources:
+            return False, "No active hardware camera streams; start camera streams before dataset recording"
         recorder = HardwareDatasetRecorder(
             dataset_dir=dataset_dir,
             robot_names=robot_names,
@@ -819,6 +828,11 @@ class SessionOrchestrator:
             height = int(getattr(camera, "height", spec.resolution[1]) or spec.resolution[1])
             source_name = make_camera_feature_name(spec.stream_id, spec.label)
             record_depth = bool(spec.record_depth)
+            record_confidence = (
+                record_depth
+                and spec.camera_type == CAMERA_TYPE_REALSENSE
+                and bool(spec.enable_confidence)
+            )
             camera_sources.append(
                 HardwareCameraSource(
                     name=source_name,
@@ -829,19 +843,20 @@ class SessionOrchestrator:
                     depth_name=source_name if record_depth else None,
                     depth_size=(height, width) if record_depth else None,
                     depth_metadata=_depth_metadata_for_spec(spec) if record_depth else None,
+                    record_confidence=record_confidence,
                     record_depth_video=False,
                     depth_video_name=None,
                 )
             )
         return camera_sources
 
-    def _hw_recording_loop(self, recorder: _HardwareVideoRecorder) -> None:
+    def _hw_video_recording_loop(self, recorder: _HardwareVideoRecorder) -> None:
         """Background thread: read from shared camera buffer and pipe BGR frames to ffmpeg."""
         import cv2
 
         proc = recorder.proc
         last_frame = None
-        while self._hw_recording_active:
+        while self._hw_video_recording_active:
             frame = recorder.camera.async_read(timeout_ms=50)
             if frame is None or frame is last_frame:
                 time.sleep(0.002)

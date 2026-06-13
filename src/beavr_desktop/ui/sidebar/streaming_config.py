@@ -178,19 +178,33 @@ def _render_hardware_camera_selectors(cameras: list[dict]) -> list[dict]:
     return [camera_by_id[camera_id] for camera_id in selected_ids if camera_id in camera_by_id]
 
 
-def _render_common_stream_settings():
+def _render_common_stream_settings(
+    *,
+    default_width: int | None = None,
+    default_height: int | None = None,
+    default_fps: int = 30,
+    default_bitrate: int = 8_000_000,
+):
     """Render common streaming settings (shared between sim and hardware modes)."""
     col_res1, col_res2 = st.columns(2)
     with col_res1:
-        res_w = st.number_input("Width", value=DEFAULT_PROFILE.width, step=8)
+        res_w = st.number_input("Width", value=default_width or DEFAULT_PROFILE.width, step=8)
     with col_res2:
-        res_h = st.number_input("Height", value=DEFAULT_PROFILE.height, step=8)
+        res_h = st.number_input("Height", value=default_height or DEFAULT_PROFILE.height, step=8)
 
-    stream_fps = st.number_input("Stream FPS", value=30, min_value=1, max_value=120)
+    stream_fps = st.number_input("Stream FPS", value=default_fps, min_value=1, max_value=120)
     stream_bitrate = st.number_input(
-        "Bitrate (bps)", value=8_000_000, step=1_000_000, help="8 Mbps = 8,000,000"
+        "Bitrate (bps)", value=default_bitrate, step=1_000_000, help="8 Mbps = 8,000,000"
     )
     return res_w, res_h, stream_fps, stream_bitrate
+
+
+def _hardware_stream_defaults(cameras: list[dict]) -> tuple[int | None, int | None, int, int]:
+    for camera in cameras:
+        resolution = camera.get("stream_resolution")
+        if resolution:
+            return int(resolution[0]), int(resolution[1]), int(camera.get("stream_fps") or 30), 8_000_000
+    return None, None, 30, 8_000_000
 
 
 def _render_camera_multiselect(
@@ -367,7 +381,18 @@ def render_streaming_config(
                 stream_camera = stream_cameras[0] if stream_cameras else None
 
             # Common streaming settings
-            res_w, res_h, stream_fps, stream_bitrate = _render_common_stream_settings()
+            if hardware_mode:
+                default_w, default_h, default_fps, default_bitrate = _hardware_stream_defaults(
+                    selected_camera_infos
+                )
+            else:
+                default_w, default_h, default_fps, default_bitrate = None, None, 30, 8_000_000
+            res_w, res_h, stream_fps, stream_bitrate = _render_common_stream_settings(
+                default_width=default_w,
+                default_height=default_h,
+                default_fps=default_fps,
+                default_bitrate=default_bitrate,
+            )
 
             if hardware_mode:
                 resolution = (int(res_w), int(res_h))
