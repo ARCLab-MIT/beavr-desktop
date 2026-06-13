@@ -48,6 +48,7 @@ class HardwareCameraSource:
     depth_name: str | None = None
     depth_size: tuple[int, int] | None = None
     depth_metadata: dict[str, Any] | None = None
+    record_confidence: bool = False
     record_depth_video: bool = False
     depth_video_name: str | None = None
 
@@ -132,6 +133,8 @@ class HardwareDatasetRecorder:
         self._last_camera_images: dict[str, np.ndarray] = {}
         self._last_camera_depths: dict[str, np.ndarray] = {}
         self._last_camera_depth_frame_ids: dict[str, int] = {}
+        self._last_camera_confidences: dict[str, np.ndarray] = {}
+        self._last_camera_confidence_frame_ids: dict[str, int] = {}
         self._last_camera_frame_ids: dict[str, int] = {}
         self._last_camera_timestamps_ns: dict[str, int] = {}
         self._camera_reused_counts: dict[str, int] = {}
@@ -167,6 +170,8 @@ class HardwareDatasetRecorder:
         self._last_camera_images.clear()
         self._last_camera_depths.clear()
         self._last_camera_depth_frame_ids.clear()
+        self._last_camera_confidences.clear()
+        self._last_camera_confidence_frame_ids.clear()
         self._last_camera_frame_ids.clear()
         self._last_camera_timestamps_ns.clear()
         self._camera_reused_counts = dict.fromkeys(self._camera_feature_names_cache, 0)
@@ -459,6 +464,11 @@ class HardwareDatasetRecorder:
 
             depth_key = _depth_feature_key(source)
             extras[depth_key] = np.ascontiguousarray(depth_image)
+            if source.record_confidence:
+                confidence_image = self._confidence_from_latest_frame(source, frame_id)
+                if confidence_image is None:
+                    return None, None, None
+                extras[_confidence_feature_key(source)] = np.ascontiguousarray(confidence_image)
             if source.record_depth_video:
                 depth_video_name = _depth_video_name(source)
                 heatmap = self._normalize_rgb_image(depth_to_heatmap_rgb(depth_image), (target_h, target_w))
@@ -510,6 +520,10 @@ class HardwareDatasetRecorder:
         depth = self._last_camera_depths.get(_depth_feature_key(source))
         if depth is not None:
             extras = {"depth": depth}
+        confidence = self._last_camera_confidences.get(_confidence_feature_key(source))
+        if confidence is not None:
+            extras = extras or {}
+            extras["confidence"] = confidence
         return _SnapshotFrameData(
             image=image,
             timestamp_ns=timestamp_ns,
@@ -531,6 +545,12 @@ class HardwareDatasetRecorder:
             depth_key = _depth_feature_key(source)
             self._last_camera_depths[depth_key] = np.ascontiguousarray(frame_data.extras["depth"])
             self._last_camera_depth_frame_ids[depth_key] = frame_data.frame_id
+        if frame_data.extras is not None and "confidence" in frame_data.extras:
+            confidence_key = _confidence_feature_key(source)
+            self._last_camera_confidences[confidence_key] = np.ascontiguousarray(
+                frame_data.extras["confidence"]
+            )
+            self._last_camera_confidence_frame_ids[confidence_key] = frame_data.frame_id
 
     def _depth_from_latest_frame(self, source: HardwareCameraSource, frame_id: int) -> np.ndarray | None:
         depth_key = _depth_feature_key(source)
@@ -552,6 +572,31 @@ class HardwareDatasetRecorder:
             )
         self._last_camera_depths[depth_key] = np.ascontiguousarray(depth_image)
         return self._last_camera_depths[depth_key]
+
+    def _confidence_from_latest_frame(
+        self, source: HardwareCameraSource, frame_id: int
+    ) -> np.ndarray | None:
+        confidence_key = _confidence_feature_key(source)
+        confidence = self._last_camera_confidences.get(confidence_key)
+        if confidence is None:
+            return None
+        if self._last_camera_confidence_frame_ids.get(confidence_key) != frame_id:
+            return None
+
+        confidence_image = np.asarray(confidence)
+        if confidence_image.ndim != 2:
+            raise RuntimeError(
+                f"{source.label} confidence frame must be 2D, got shape {confidence_image.shape}"
+            )
+        if confidence_image.dtype != np.uint8:
+            confidence_image = confidence_image.astype(np.uint8, copy=False)
+        expected_size = source.depth_size or source.image_size
+        if confidence_image.shape != expected_size:
+            raise RuntimeError(
+                f"{source.label} confidence frame shape {confidence_image.shape} does not match {expected_size}"
+            )
+        self._last_camera_confidences[confidence_key] = np.ascontiguousarray(confidence_image)
+        return self._last_camera_confidences[confidence_key]
 
     def _normalize_rgb_image(self, image: np.ndarray, target_size: tuple[int, int]) -> np.ndarray | None:
         target_h, target_w = target_size
@@ -648,6 +693,12 @@ class HardwareDatasetRecorder:
             if source.depth_metadata:
                 feature["info"] = dict(source.depth_metadata)
             features[_depth_feature_key(source)] = feature
+            if source.record_confidence:
+                features[_confidence_feature_key(source)] = {
+                    "dtype": "uint8",
+                    "shape": depth_size,
+                    "names": ["height", "width"],
+                }
         return features
 
     def _collect_extra_features(self) -> dict[str, np.ndarray] | None:
@@ -827,6 +878,10 @@ def _depth_name(source: HardwareCameraSource) -> str:
 
 def _depth_feature_key(source: HardwareCameraSource) -> str:
     return f"observation.depths.{_depth_name(source)}"
+
+
+def _confidence_feature_key(source: HardwareCameraSource) -> str:
+    return f"observation.confidence.{_depth_name(source)}"
 
 
 def _depth_video_name(source: HardwareCameraSource) -> str:

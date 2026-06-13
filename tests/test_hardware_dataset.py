@@ -46,12 +46,14 @@ class _FakeCamera:
         self,
         *,
         depth=None,
+        confidence=None,
         advance_frames=True,
         fail_on_read_depth=False,
         missing_after=None,
     ):
         self._frame = np.zeros((4, 5, 3), dtype=np.uint8)
         self._depth = depth
+        self._confidence = confidence
         self._advance_frames = advance_frames
         self._fail_on_read_depth = fail_on_read_depth
         self._missing_after = missing_after
@@ -69,12 +71,16 @@ class _FakeCamera:
             return None
         self._frame_data_calls += 1
         self._advance()
-        extras = {"depth": self._depth} if self._depth is not None else None
+        extras = {}
+        if self._depth is not None:
+            extras["depth"] = self._depth
+        if self._confidence is not None:
+            extras["confidence"] = self._confidence
         return SimpleNamespace(
             image=self._frame,
             timestamp_ns=self._timestamp_ns,
             frame_id=self._frame_id,
-            extras=extras,
+            extras=extras or None,
         )
 
     def read_depth(self, timeout_ms=50):
@@ -291,6 +297,51 @@ def test_hardware_dataset_recorder_adds_raw_depth_extra_feature():
     assert extra_features["observation.depths.front"]["info"]["depth.source"] == "realsense_sdk"
     _, _, _, extras = fake_recorder.frames[0]
     assert np.array_equal(extras["observation.depths.front"], depth)
+
+
+def test_hardware_dataset_recorder_adds_confidence_extra_feature_when_requested():
+    _FakeRecorder.instances.clear()
+
+    def subscriber_factory(host, port, topic, *, serializer):
+        return _FakeSubscriber(_FakeJointState(np.full(7, float(port), dtype=np.float32)))
+
+    depth = np.arange(20, dtype=np.uint16).reshape(4, 5)
+    confidence = np.where(depth > 0, 255, 0).astype(np.uint8)
+    recorder = HardwareDatasetRecorder(
+        dataset_dir="/tmp/beavr-test-hardware-confidence-dataset",
+        robot_names=["arm_xarm7"],
+        laterality=HandSide.right,
+        camera_sources=[
+            HardwareCameraSource(
+                name="front",
+                label="Front",
+                camera=_FakeCamera(depth=depth, confidence=confidence),
+                image_size=(4, 5),
+                record_depth=True,
+                record_confidence=True,
+                depth_name="front",
+                depth_size=(4, 5),
+            )
+        ],
+        fps=100,
+        recorder_factory=lambda **kwargs: _FakeRecorder(**kwargs),
+        subscriber_factory=subscriber_factory,
+        teleop_host="127.0.0.1",
+        input_device="vr",
+    )
+
+    recorder.start()
+    deadline = time.monotonic() + 1.0
+    while recorder.status()["frame_count"] == 0 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    recorder.stop()
+
+    fake_recorder = _FakeRecorder.instances[-1]
+    extra_features = fake_recorder.kwargs["extra_features"]
+    assert extra_features["observation.confidence.front"]["dtype"] == "uint8"
+    assert extra_features["observation.confidence.front"]["shape"] == (4, 5)
+    _, _, _, extras = fake_recorder.frames[0]
+    assert np.array_equal(extras["observation.confidence.front"], confidence)
 
 
 def test_hardware_dataset_recorder_adds_depth_heatmap_video_when_enabled():

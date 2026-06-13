@@ -41,6 +41,8 @@ class HardwareCameraAdapter(Protocol):
 
     def get_frame_data(self, timeout_ms: float = 200) -> Any | None: ...
 
+    def async_read_frameset(self, timeout_ms: float = 200) -> Any | None: ...
+
     def read_depth(self, timeout_ms: int = 200) -> np.ndarray: ...
 
 
@@ -52,6 +54,9 @@ class CameraAdapterConfig:
     fps: int
     fourcc: str | None = "MJPG"
     record_depth: bool = False
+    align_depth_to_color: bool = False
+    advanced_config_path: str | None = None
+    enable_confidence: bool = True
 
 
 class OpenCVCameraAdapter:
@@ -117,6 +122,9 @@ class OpenCVCameraAdapter:
     def read_depth(self, timeout_ms: int = 200) -> np.ndarray:
         raise RuntimeError("OpenCV cameras do not provide raw depth frames")
 
+    def async_read_frameset(self, timeout_ms: float = 200) -> Any | None:
+        return None
+
 
 class RealSenseCameraAdapter:
     """RGB + raw depth adapter backed by the RealSense SDK."""
@@ -155,6 +163,9 @@ class RealSenseCameraAdapter:
                 height=self._adapter_config.resolution[1],
                 fps=self._adapter_config.fps,
                 use_depth=self.record_depth,
+                align_depth_to_color=self._adapter_config.align_depth_to_color,
+                advanced_config_path=self._adapter_config.advanced_config_path,
+                enable_confidence=self._adapter_config.enable_confidence,
             )
         )
         self._camera.connect()
@@ -190,6 +201,11 @@ class RealSenseCameraAdapter:
             depth = depth.astype(np.uint16, copy=False)
         return np.ascontiguousarray(depth)
 
+    def async_read_frameset(self, timeout_ms: float = 200) -> Any | None:
+        if self._camera is None:
+            return None
+        return self._camera.async_read_frameset(timeout_ms=timeout_ms)
+
 
 def normalize_camera_type(camera_type: Any) -> str:
     raw = str(camera_type or CAMERA_TYPE_OPENCV).strip().lower().replace("-", "_")
@@ -206,6 +222,9 @@ def create_camera_adapter(
     fps: int,
     fourcc: str | None = "MJPG",
     record_depth: bool = False,
+    align_depth_to_color: bool = False,
+    advanced_config_path: str | None = None,
+    enable_confidence: bool = True,
 ) -> HardwareCameraAdapter:
     config = CameraAdapterConfig(
         camera_type=normalize_camera_type(camera_type),
@@ -214,6 +233,9 @@ def create_camera_adapter(
         fps=fps,
         fourcc=fourcc,
         record_depth=record_depth,
+        align_depth_to_color=align_depth_to_color,
+        advanced_config_path=advanced_config_path,
+        enable_confidence=enable_confidence,
     )
     if config.camera_type == CAMERA_TYPE_REALSENSE:
         return RealSenseCameraAdapter(config)
@@ -252,8 +274,36 @@ def _discover_realsense_cameras() -> list[dict[str, Any]]:
         info["backend_api"] = "RealSense SDK"
         info["modalities"] = (MODALITY_RGB, MODALITY_DEPTH)
         info["record_depth"] = True
+        info.update(_default_realsense_profile_fields(info))
         cameras.append(info)
     return cameras
+
+
+def _default_realsense_profile_fields(camera: dict[str, Any]) -> dict[str, Any]:
+    name = str(camera.get("name") or "")
+    if "D415" not in name.upper():
+        return {}
+
+    try:
+        from beavr_configs.cameras import load_hardware_camera_profile, resolve_camera_resource
+
+        profile = load_hardware_camera_profile("realsense_d415_multiply")
+        stream = profile.stream or profile.color
+        fields: dict[str, Any] = {
+            "camera_profile": profile.name,
+            "align_depth_to_color": profile.align_depth_to_color,
+            "record_depth": profile.use_depth,
+            "enable_confidence": True,
+        }
+        if stream is not None:
+            fields["stream_resolution"] = (stream.width, stream.height)
+            fields["stream_fps"] = stream.fps
+        if profile.preset_resource:
+            fields["advanced_config_path"] = str(resolve_camera_resource(profile.preset_resource))
+        return fields
+    except Exception as exc:
+        logger.debug("Could not load default RealSense hardware profile for %s: %s", name, exc)
+        return {}
 
 
 def _discover_opencv_cameras(include_builtin: bool = False) -> list[dict[str, Any]]:

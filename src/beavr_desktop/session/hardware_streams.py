@@ -77,6 +77,10 @@ class HardwareCameraStreamSpec:
     camera_type: str = CAMERA_TYPE_OPENCV
     modalities: tuple[str, ...] = (MODALITY_RGB,)
     record_depth: bool = False
+    camera_profile: str | None = None
+    align_depth_to_color: bool = False
+    advanced_config_path: str | None = None
+    enable_confidence: bool = True
 
     @property
     def resolved_room_name(self) -> str:
@@ -105,6 +109,11 @@ class HardwareCameraStreamSpec:
         stream_id = make_stream_id(label, device)
         camera_type = normalize_camera_type(camera.get("camera_type") or camera.get("type"))
         record_depth = bool(camera.get("record_depth", camera_type == CAMERA_TYPE_REALSENSE))
+        stream_resolution = camera.get("stream_resolution")
+        if stream_resolution:
+            resolution = (int(stream_resolution[0]), int(stream_resolution[1]))
+        if camera.get("stream_fps"):
+            fps = int(camera["stream_fps"])
         modalities = _normalize_modalities(
             camera.get("modalities"),
             camera_type=camera_type,
@@ -122,6 +131,10 @@ class HardwareCameraStreamSpec:
             camera_type=camera_type,
             modalities=modalities,
             record_depth=record_depth,
+            camera_profile=camera.get("camera_profile"),
+            align_depth_to_color=bool(camera.get("align_depth_to_color", False)),
+            advanced_config_path=camera.get("advanced_config_path"),
+            enable_confidence=bool(camera.get("enable_confidence", True)),
         )
 
     @classmethod
@@ -138,6 +151,9 @@ class HardwareCameraStreamSpec:
         camera_type: str = CAMERA_TYPE_OPENCV,
         modalities: tuple[str, ...] | str | None = None,
         record_depth: bool | None = None,
+        align_depth_to_color: bool = False,
+        advanced_config_path: str | None = None,
+        enable_confidence: bool = True,
     ) -> HardwareCameraStreamSpec:
         label = f"Manual Camera {device}"
         stream_id = make_stream_id(label, device)
@@ -163,6 +179,9 @@ class HardwareCameraStreamSpec:
             camera_type=camera_type,
             modalities=resolved_modalities,
             record_depth=resolved_record_depth,
+            align_depth_to_color=align_depth_to_color,
+            advanced_config_path=advanced_config_path,
+            enable_confidence=enable_confidence,
         )
 
 
@@ -183,6 +202,7 @@ class HardwareCameraStreamStatus:
     camera_type: str = CAMERA_TYPE_OPENCV
     modalities: tuple[str, ...] = (MODALITY_RGB,)
     record_depth: bool = False
+    camera_profile: str | None = None
 
 
 @dataclass
@@ -228,6 +248,12 @@ class HardwareCameraStreamManager:
         enabled_specs = [spec for spec in specs if spec.enabled]
         if not enabled_specs:
             return False, "No hardware camera streams selected"
+        duplicate_message = _duplicate_device_message(enabled_specs)
+        if duplicate_message:
+            for spec in enabled_specs:
+                self._known_specs[spec.stream_id] = spec
+                self._last_errors[spec.stream_id] = duplicate_message
+            return False, duplicate_message
 
         selected_ids = {spec.stream_id for spec in enabled_specs}
         for stream_id in list(self._streams):
@@ -310,8 +336,9 @@ class HardwareCameraStreamManager:
                 self._last_errors[spec.stream_id] = message
                 return False, message
             if not _wait_for_first_frame(runtime.camera):
+                detail = _camera_startup_diagnostic(runtime.camera)
                 self._stop_runtime(runtime)
-                message = f"{spec.label} opened but did not publish frames"
+                message = f"{spec.label} opened but did not publish frames: {detail}"
                 self._last_errors[spec.stream_id] = message
                 return False, message
 
@@ -379,6 +406,7 @@ class HardwareCameraStreamManager:
                         camera_type=spec.camera_type,
                         modalities=spec.modalities,
                         record_depth=spec.record_depth,
+                        camera_profile=spec.camera_profile,
                     )
                 )
                 continue
@@ -395,6 +423,7 @@ class HardwareCameraStreamManager:
                     camera_type=spec.camera_type,
                     modalities=spec.modalities,
                     record_depth=spec.record_depth,
+                    camera_profile=spec.camera_profile,
                 )
             )
         return statuses
@@ -418,6 +447,9 @@ class HardwareCameraStreamManager:
             resolution=spec.resolution,
             fps=spec.fps,
             record_depth=spec.record_depth,
+            align_depth_to_color=spec.align_depth_to_color,
+            advanced_config_path=spec.advanced_config_path,
+            enable_confidence=spec.enable_confidence,
         )
         camera.connect()
         stream_width = int(getattr(camera, "width", spec.resolution[0]) or spec.resolution[0])
@@ -530,11 +562,12 @@ class HardwareCameraStreamManager:
                 stream_runtime = self._streams.get(stream_id)
                 camera = stream_runtime.camera if stream_runtime is not None else None
                 if not _wait_for_first_frame(camera):
+                    detail = _camera_startup_diagnostic(camera)
                     self._stop_runtime(runtime)
                     for grouped_stream_id in runtime.group_stream_ids:
                         self._streams.pop(grouped_stream_id, None)
                     spec = self._known_specs[stream_id]
-                    message = f"{spec.label} opened but did not publish frames"
+                    message = f"{spec.label} opened but did not publish frames: {detail}"
                     self._last_errors[stream_id] = message
                     return False, message
 
@@ -587,6 +620,9 @@ class HardwareCameraStreamManager:
                     resolution=spec.resolution,
                     fps=spec.fps,
                     record_depth=spec.record_depth,
+                    align_depth_to_color=spec.align_depth_to_color,
+                    advanced_config_path=spec.advanced_config_path,
+                    enable_confidence=spec.enable_confidence,
                 )
                 camera.connect()
                 cameras.append(camera)
@@ -674,6 +710,21 @@ def _make_track_name(label: str | None, device: int | str, index: int) -> str:
     return f"camera-{slug or index}"
 
 
+def _duplicate_device_message(specs: list[HardwareCameraStreamSpec]) -> str | None:
+    seen: dict[tuple[str, str], str] = {}
+    duplicates: list[str] = []
+    for spec in specs:
+        key = (normalize_camera_type(spec.camera_type), str(spec.device))
+        previous = seen.get(key)
+        if previous is not None:
+            duplicates.append(f"{spec.label} duplicates {previous} on device {spec.device}")
+        else:
+            seen[key] = spec.label
+    if not duplicates:
+        return None
+    return "Duplicate hardware camera selection: " + "; ".join(duplicates)
+
+
 def _is_port_available(port: int) -> bool:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -706,3 +757,28 @@ def _wait_for_first_frame(camera: Any, timeout_s: float = 5.0) -> bool:
             return True
         time.sleep(0.05)
     return False
+
+
+def _camera_startup_diagnostic(camera: Any) -> str:
+    if camera is None:
+        return "camera runtime was not created"
+
+    stats = getattr(camera, "stats", None)
+    if stats is not None:
+        frame_count = getattr(stats, "frame_count", 0)
+        drop_count = getattr(stats, "drop_count", 0)
+        fps = getattr(stats, "fps", 0.0)
+        if drop_count:
+            return f"camera produced 0 publishable frames, {drop_count} capture drops, {fps:.1f} fps"
+        if frame_count == 0:
+            return "camera capture thread produced no frames within startup timeout"
+
+    try:
+        frame = camera.async_read(timeout_ms=250)
+    except Exception as exc:
+        return f"camera read failed: {exc}"
+    if frame is None:
+        return "camera read timed out"
+    shape = getattr(frame, "shape", None)
+    dtype = getattr(frame, "dtype", None)
+    return f"camera returned a frame after startup check (shape={shape}, dtype={dtype}); publisher did not observe it"

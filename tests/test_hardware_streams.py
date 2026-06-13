@@ -25,6 +25,25 @@ class _FakeCamera:
         self.disconnected = True
 
 
+class _NoFrameStats:
+    frame_count = 0
+    fps = 0.0
+    drop_count = 3
+
+
+class _NoFrameCamera:
+    stats = _NoFrameStats()
+
+    def __init__(self):
+        self.disconnected = False
+
+    def async_read(self, timeout_ms=250):
+        return None
+
+    def disconnect(self):
+        self.disconnected = True
+
+
 class _FakeServer:
     def __init__(self, stop_event):
         self._stop_event = stop_event
@@ -96,6 +115,34 @@ def test_hardware_camera_stream_spec_from_realsense_info_records_depth_by_defaul
     assert spec.record_depth is True
 
 
+def test_hardware_camera_stream_spec_uses_packaged_profile_stream_settings():
+    spec = HardwareCameraStreamSpec.from_camera_info(
+        {
+            "name": "Intel RealSense D415",
+            "id": "211122063527",
+            "camera_type": "realsense",
+            "modalities": ("rgb", "depth"),
+            "record_depth": True,
+            "camera_profile": "realsense_d415_multiply",
+            "stream_resolution": (1280, 720),
+            "stream_fps": 30,
+            "align_depth_to_color": True,
+            "advanced_config_path": "/tmp/d415-close-range.json",
+            "enable_confidence": True,
+        },
+        index=0,
+        resolution=(640, 480),
+        fps=15,
+    )
+
+    assert spec.resolution == (1280, 720)
+    assert spec.fps == 30
+    assert spec.camera_profile == "realsense_d415_multiply"
+    assert spec.align_depth_to_color is True
+    assert spec.advanced_config_path == "/tmp/d415-close-range.json"
+    assert spec.enable_confidence is True
+
+
 def test_hardware_camera_stream_spec_requires_detected_device_id():
     try:
         HardwareCameraStreamSpec.from_camera_info({"name": "Camera without id"}, index=0)
@@ -164,6 +211,20 @@ def test_hardware_stream_manager_rejects_empty_selection():
 
     assert not ok
     assert message == "No hardware camera streams selected"
+
+
+def test_hardware_stream_manager_rejects_duplicate_physical_devices():
+    manager = HardwareCameraStreamManager(lambda node_ip: (True, "ok"))
+    first = HardwareCameraStreamSpec.manual("/dev/video6", http_port=8080)
+    second = HardwareCameraStreamSpec.manual("/dev/video6", http_port=8081)
+
+    ok, message = manager.start_streams([first, second])
+
+    assert not ok
+    assert "Duplicate hardware camera selection" in message
+    statuses = manager.statuses()
+    assert statuses
+    assert all(status.last_error == message for status in statuses)
 
 
 def test_hardware_stream_manager_rejects_duplicate_ports(monkeypatch):
@@ -254,3 +315,33 @@ def test_hardware_stream_manager_multi_stream_failure_is_all_or_nothing(monkeypa
     statuses = manager.statuses()
     assert [status.running for status in statuses] == [False, False]
     assert [status.last_error for status in statuses] == ["capture device busy", "capture device busy"]
+
+
+def test_hardware_stream_manager_reports_no_publish_frame_diagnostics(monkeypatch):
+    manager = HardwareCameraStreamManager(lambda node_ip: (True, "ok"))
+    spec = HardwareCameraStreamSpec.manual("/dev/video6")
+    camera = _NoFrameCamera()
+
+    monkeypatch.setattr(hardware_streams, "_is_port_available", lambda port: True)
+    monkeypatch.setattr(hardware_streams, "_wait_for_http_ready", lambda port: True)
+    monkeypatch.setattr(hardware_streams, "_wait_for_first_frame", lambda camera: False)
+
+    def create_runtime(spec, livekit_node_ip):
+        stop_event = threading.Event()
+        return SimpleNamespace(
+            spec=spec,
+            camera=camera,
+            server=_FakeServer(stop_event),
+            thread=threading.Thread(target=stop_event.wait, daemon=True),
+            group_stream_ids=(),
+            group_cameras=(),
+        )
+
+    monkeypatch.setattr(manager, "_create_runtime", create_runtime)
+
+    ok, message = manager.start_stream(spec)
+
+    assert not ok
+    assert "opened but did not publish frames" in message
+    assert "3 capture drops" in message
+    assert camera.disconnected is True
