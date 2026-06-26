@@ -274,36 +274,8 @@ def _discover_realsense_cameras() -> list[dict[str, Any]]:
         info["backend_api"] = "RealSense SDK"
         info["modalities"] = (MODALITY_RGB, MODALITY_DEPTH)
         info["record_depth"] = True
-        info.update(_default_realsense_profile_fields(info))
         cameras.append(info)
     return cameras
-
-
-def _default_realsense_profile_fields(camera: dict[str, Any]) -> dict[str, Any]:
-    name = str(camera.get("name") or "")
-    if "D415" not in name.upper():
-        return {}
-
-    try:
-        from beavr_configs.cameras import load_hardware_camera_profile, resolve_camera_resource
-
-        profile = load_hardware_camera_profile("realsense_d415_multiply")
-        stream = profile.stream or profile.color
-        fields: dict[str, Any] = {
-            "camera_profile": profile.name,
-            "align_depth_to_color": profile.align_depth_to_color,
-            "record_depth": profile.use_depth,
-            "enable_confidence": True,
-        }
-        if stream is not None:
-            fields["stream_resolution"] = (stream.width, stream.height)
-            fields["stream_fps"] = stream.fps
-        if profile.preset_resource:
-            fields["advanced_config_path"] = str(resolve_camera_resource(profile.preset_resource))
-        return fields
-    except Exception as exc:
-        logger.debug("Could not load default RealSense hardware profile for %s: %s", name, exc)
-        return {}
 
 
 def _discover_opencv_cameras(include_builtin: bool = False) -> list[dict[str, Any]]:

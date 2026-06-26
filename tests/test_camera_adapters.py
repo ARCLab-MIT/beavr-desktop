@@ -98,3 +98,22 @@ def test_discover_hardware_cameras_prefers_realsense_sdk_over_v4l2_nodes(monkeyp
     assert [camera["id"] for camera in cameras] == ["123456", "/dev/video6"]
     assert cameras[0]["camera_type"] == adapters.CAMERA_TYPE_REALSENSE
     assert cameras[0]["record_depth"] is True
+
+
+def test_d415_discovery_does_not_apply_an_automatic_profile(monkeypatch):
+    import beavr_teleop.teleop.cameras as cameras
+
+    class FakeRealSenseCamera:
+        @staticmethod
+        def find_cameras():
+            return [{"name": "Intel RealSense D415", "id": "211122063527"}]
+
+    monkeypatch.setattr(cameras, "RealSenseCamera", FakeRealSenseCamera)
+
+    camera = adapters._discover_realsense_cameras()[0]
+
+    assert camera["record_depth"] is True
+    assert "camera_profile" not in camera
+    assert "stream_resolution" not in camera
+    assert "stream_fps" not in camera
+    assert "advanced_config_path" not in camera
