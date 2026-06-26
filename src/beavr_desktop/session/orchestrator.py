@@ -829,9 +829,7 @@ class SessionOrchestrator:
             source_name = make_camera_feature_name(spec.stream_id, spec.label)
             record_depth = bool(spec.record_depth)
             record_confidence = (
-                record_depth
-                and spec.camera_type == CAMERA_TYPE_REALSENSE
-                and bool(spec.enable_confidence)
+                record_depth and spec.camera_type == CAMERA_TYPE_REALSENSE and bool(spec.enable_confidence)
             )
             camera_sources.append(
                 HardwareCameraSource(

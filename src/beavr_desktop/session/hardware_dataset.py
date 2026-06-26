@@ -573,9 +573,7 @@ class HardwareDatasetRecorder:
         self._last_camera_depths[depth_key] = np.ascontiguousarray(depth_image)
         return self._last_camera_depths[depth_key]
 
-    def _confidence_from_latest_frame(
-        self, source: HardwareCameraSource, frame_id: int
-    ) -> np.ndarray | None:
+    def _confidence_from_latest_frame(self, source: HardwareCameraSource, frame_id: int) -> np.ndarray | None:
         confidence_key = _confidence_feature_key(source)
         confidence = self._last_camera_confidences.get(confidence_key)
         if confidence is None:
