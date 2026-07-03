@@ -44,6 +44,11 @@ class HardwareCameraSource:
     label: str
     camera: Any
     image_size: tuple[int, int]
+    stream_id: str | None = None
+    camera_type: str | None = None
+    device: int | str | None = None
+    fps: int | None = None
+    calibration_metadata: dict[str, Any] | None = None
     record_depth: bool = False
     depth_name: str | None = None
     depth_size: tuple[int, int] | None = None
@@ -183,6 +188,7 @@ class HardwareDatasetRecorder:
         camera_names = self._camera_feature_names_cache
         image_size = self._camera_sources[0].image_size if self._camera_sources else (480, 640)
         extra_features = self._build_extra_features()
+        metadata = self._build_dataset_metadata()
         recorder_queue_size = max(_RECORDER_MIN_QUEUE_SIZE, self._fps * _RECORDER_QUEUE_SECONDS)
         state_dim = sum(signal.dim for signal in self._robot_signals)
         action_dim = state_dim
@@ -200,6 +206,7 @@ class HardwareDatasetRecorder:
                 camera_names=camera_names,
                 image_size=image_size,
                 extra_features=extra_features,
+                metadata=metadata,
                 robot_info=robot_info,
                 resume=self._resume,
                 max_queue_size=recorder_queue_size,
@@ -634,6 +641,17 @@ class HardwareDatasetRecorder:
                 camera_names.append(_depth_video_name(source))
         return camera_names
 
+    def _build_dataset_metadata(self) -> dict[str, Any]:
+        return {
+            "beavr": {
+                "hardware_cameras": {
+                    "version": 1,
+                    "extrinsics_note": _camera_extrinsics_note(),
+                    "cameras": [_camera_metadata_entry(source) for source in self._camera_sources],
+                }
+            }
+        }
+
     def _build_extra_features(self) -> dict[str, dict[str, Any]]:
         features: dict[str, dict[str, Any]] = {}
         if self._robot_signals:
@@ -868,6 +886,40 @@ def _default_subscriber_factory(host: str, port: int, topic: str, *, serializer:
     from beavr_network.network.subscriber import ZMQSubscriber
 
     return ZMQSubscriber(host=host, port=port, topic=topic, serializer=serializer)
+
+
+def _camera_extrinsics_note() -> str:
+    return (
+        "The RealSense SDK exposes extrinsics between its internal streams. "
+        "Transforms between separate physical cameras, and camera-to-world or "
+        "camera-to-robot transforms, require an external calibration or measurement."
+    )
+
+
+def _camera_metadata_entry(source: HardwareCameraSource) -> dict[str, Any]:
+    calibration = dict(source.calibration_metadata or {})
+    entry: dict[str, Any] = {
+        "feature_name": source.name,
+        "label": source.label,
+        "stream_id": source.stream_id,
+        "camera_type": source.camera_type,
+        "device": source.device,
+        "image_size": {"height": int(source.image_size[0]), "width": int(source.image_size[1])},
+        "fps": source.fps,
+        "source": calibration.get("source", "calibration_required"),
+        "intrinsics": calibration.get("intrinsics"),
+        "depth": calibration.get("depth"),
+        "internal_extrinsics": calibration.get("internal_extrinsics"),
+        "physical_extrinsics": calibration.get("physical_extrinsics"),
+        "physical_extrinsics_status": calibration.get(
+            "physical_extrinsics_status",
+            "not_available_without_external_calibration",
+        ),
+    }
+    for key in ("calibration_status", "selection", "aligned_depth_to_color", "approximate_intrinsics"):
+        if key in calibration:
+            entry[key] = calibration[key]
+    return entry
 
 
 def _depth_name(source: HardwareCameraSource) -> str:

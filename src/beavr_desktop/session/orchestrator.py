@@ -831,12 +831,21 @@ class SessionOrchestrator:
             record_confidence = (
                 record_depth and spec.camera_type == CAMERA_TYPE_REALSENSE and bool(spec.enable_confidence)
             )
+            calibration_metadata = None
+            get_calibration_metadata = getattr(camera, "get_calibration_metadata", None)
+            if callable(get_calibration_metadata):
+                calibration_metadata = get_calibration_metadata()
             camera_sources.append(
                 HardwareCameraSource(
                     name=source_name,
                     label=spec.label,
                     camera=camera,
                     image_size=(height, width),
+                    stream_id=spec.stream_id,
+                    camera_type=spec.camera_type,
+                    device=spec.device,
+                    fps=spec.fps,
+                    calibration_metadata=calibration_metadata,
                     record_depth=record_depth,
                     depth_name=source_name if record_depth else None,
                     depth_size=(height, width) if record_depth else None,
