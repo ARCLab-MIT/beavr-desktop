@@ -23,6 +23,8 @@ from beavr_configs.teleop.diagnostics import RobotCommandStatus
 from beavr_configs.teleop.protocol import TeleopPortFormulas
 from beavr_network.network.publisher import FlatBufferSerializer
 
+from .finalization import DatasetFinalizationState, DatasetFinalizationStatus, write_finalization_status
+
 logger = logging.getLogger(__name__)
 
 RecorderFactory = Callable[..., Any]
@@ -129,6 +131,11 @@ class HardwareDatasetRecorder:
         self._recorder: Any | None = None
         self._robot_signals: list[_RobotSignal] = []
         self._recording_thread: threading.Thread | None = None
+        self._finalization_thread: threading.Thread | None = None
+        self._finalization_status = DatasetFinalizationStatus(
+            state=DatasetFinalizationState.IDLE,
+            dataset_dir=str(self._dataset_dir),
+        )
         self._active = False
         self._started_at: float | None = None
         self._frame_count = 0
@@ -217,6 +224,11 @@ class HardwareDatasetRecorder:
             self._camera_reused_counts = dict.fromkeys(self._camera_feature_names_cache, 0)
             self._camera_stale_counts = dict.fromkeys(self._camera_feature_names_cache, 0)
             self._recorder.start_episode(1)
+            self._set_finalization_status(
+                DatasetFinalizationState.RECORDING,
+                message="Recording hardware dataset frames",
+                finalized_frames=0,
+            )
             self._active = True
             self._started_at = time.monotonic()
             self._recording_thread = threading.Thread(
@@ -230,7 +242,7 @@ class HardwareDatasetRecorder:
             self._robot_signals = []
             raise
 
-    def stop(self) -> None:
+    def stop(self, *, finalize_async: bool = False) -> None:
         self._active = False
         elapsed_s = time.monotonic() - self._started_at if self._started_at is not None else 0.0
         if self._recording_thread is not None:
@@ -240,14 +252,41 @@ class HardwareDatasetRecorder:
             self._recording_thread = None
 
         self._stop_subscribers()
-
-        if self._recorder is not None:
-            self._recorder.finalize()
-            self._dropped_frame_count = getattr(self._recorder, "dropped_frame_count", 0)
-            self._recorder = None
-
         self._log_recording_summary(elapsed_s)
         self._started_at = None
+
+        if self._recorder is None:
+            self._set_finalization_status(
+                DatasetFinalizationState.COMPLETE,
+                message="No recorder was active",
+                finalized_frames=self._frame_count,
+            )
+            return
+
+        self._set_finalization_status(
+            DatasetFinalizationState.FINALIZING,
+            message="Finalizing hardware dataset",
+            finalized_frames=0,
+        )
+        if finalize_async:
+            self._finalization_thread = threading.Thread(
+                target=self._finalize_recorder,
+                name="HardwareDatasetFinalizer",
+                daemon=True,
+            )
+            self._finalization_thread.start()
+            return
+
+        self._finalize_recorder()
+
+    def finalization_active(self) -> bool:
+        return self._finalization_thread is not None and self._finalization_thread.is_alive()
+
+    def wait_for_finalization(self, timeout: float | None = None) -> None:
+        thread = self._finalization_thread
+        if thread is None:
+            return
+        thread.join(timeout=timeout)
 
     def status(self) -> dict[str, Any]:
         elapsed_s = time.monotonic() - self._started_at if self._started_at is not None else 0.0
@@ -276,7 +315,55 @@ class HardwareDatasetRecorder:
             "camera_stale_counts": dict(self._camera_stale_counts),
             "last_loop_duration_ms": self._last_loop_duration_ms,
             "last_error": self._last_error,
+            "finalization_state": self._finalization_status.state.value,
+            "finalization_active": self.finalization_active(),
+            "finalization_message": self._finalization_status.message,
+            "finalization_last_error": self._finalization_status.last_error,
+            "finalized_frame_count": self._finalization_status.finalized_frames,
         }
+
+    def _set_finalization_status(
+        self,
+        state: DatasetFinalizationState,
+        *,
+        message: str | None = None,
+        last_error: str | None = None,
+        finalized_frames: int | None = None,
+    ) -> None:
+        self._finalization_status = DatasetFinalizationStatus(
+            state=state,
+            dataset_dir=str(self._dataset_dir),
+            captured_frames=self._frame_count,
+            finalized_frames=self._frame_count if finalized_frames is None else finalized_frames,
+            message=message,
+            last_error=last_error,
+        )
+        write_finalization_status(self._dataset_dir, self._finalization_status)
+
+    def _finalize_recorder(self) -> None:
+        recorder = self._recorder
+        if recorder is None:
+            return
+        try:
+            recorder.finalize()
+            self._dropped_frame_count = getattr(recorder, "dropped_frame_count", 0)
+        except Exception as exc:
+            self._set_finalization_status(
+                DatasetFinalizationState.FAILED,
+                message="Hardware dataset finalization failed",
+                last_error=f"{type(exc).__name__}: {exc}",
+                finalized_frames=0,
+            )
+            logger.exception("Hardware dataset finalization failed")
+            return
+        finally:
+            self._recorder = None
+
+        self._set_finalization_status(
+            DatasetFinalizationState.COMPLETE,
+            message="Hardware dataset finalized",
+            finalized_frames=self._frame_count,
+        )
 
     def _build_robot_signals(self) -> list[_RobotSignal]:
         signals: list[_RobotSignal] = []
@@ -646,7 +733,6 @@ class HardwareDatasetRecorder:
             "beavr": {
                 "hardware_cameras": {
                     "version": 1,
-                    "extrinsics_note": _camera_extrinsics_note(),
                     "cameras": [_camera_metadata_entry(source) for source in self._camera_sources],
                 }
             }
@@ -888,14 +974,6 @@ def _default_subscriber_factory(host: str, port: int, topic: str, *, serializer:
     return ZMQSubscriber(host=host, port=port, topic=topic, serializer=serializer)
 
 
-def _camera_extrinsics_note() -> str:
-    return (
-        "The RealSense SDK exposes extrinsics between its internal streams. "
-        "Transforms between separate physical cameras, and camera-to-world or "
-        "camera-to-robot transforms, require an external calibration or measurement."
-    )
-
-
 def _camera_metadata_entry(source: HardwareCameraSource) -> dict[str, Any]:
     calibration = dict(source.calibration_metadata or {})
     entry: dict[str, Any] = {
@@ -909,12 +987,6 @@ def _camera_metadata_entry(source: HardwareCameraSource) -> dict[str, Any]:
         "source": calibration.get("source", "calibration_required"),
         "intrinsics": calibration.get("intrinsics"),
         "depth": calibration.get("depth"),
-        "internal_extrinsics": calibration.get("internal_extrinsics"),
-        "physical_extrinsics": calibration.get("physical_extrinsics"),
-        "physical_extrinsics_status": calibration.get(
-            "physical_extrinsics_status",
-            "not_available_without_external_calibration",
-        ),
     }
     for key in ("calibration_status", "selection", "aligned_depth_to_color", "approximate_intrinsics"):
         if key in calibration:

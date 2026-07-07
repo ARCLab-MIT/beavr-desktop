@@ -45,6 +45,8 @@ class HardwareCameraAdapter(Protocol):
 
     def read_depth(self, timeout_ms: int = 200) -> np.ndarray: ...
 
+    def get_calibration_metadata(self) -> dict[str, Any] | None: ...
+
 
 @dataclass(frozen=True)
 class CameraAdapterConfig:
@@ -205,6 +207,14 @@ class RealSenseCameraAdapter:
         if self._camera is None:
             return None
         return self._camera.async_read_frameset(timeout_ms=timeout_ms)
+
+    def get_calibration_metadata(self) -> dict[str, Any] | None:
+        if self._camera is None:
+            return None
+        get_calibration_metadata = getattr(self._camera, "get_calibration_metadata", None)
+        if not callable(get_calibration_metadata):
+            return None
+        return get_calibration_metadata()
 
 
 def normalize_camera_type(camera_type: Any) -> str:

@@ -41,6 +41,15 @@ def _render_hardware_recording_view(orchestrator) -> None:
         if dataset_status["last_error"]:
             st.warning(dataset_status["last_error"])
 
+    finalization_state = dataset_status.get("finalization_state", "idle")
+    finalization_message = dataset_status.get("finalization_message")
+    if finalization_state == "finalizing":
+        st.info(finalization_message or "Finalizing hardware dataset")
+    elif finalization_state == "complete":
+        st.success(finalization_message or "Hardware dataset finalized")
+    elif finalization_state == "failed":
+        st.error(dataset_status.get("finalization_last_error") or "Hardware dataset finalization failed")
+
     if video_status["active"]:
         outputs = video_status.get("outputs") or {}
         if outputs:

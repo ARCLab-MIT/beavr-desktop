@@ -19,7 +19,7 @@ from beavr_configs.teleop.definitions import ROBOT_STATE
 from beavr_configs.teleop.protocol import TeleopPortFormulas
 from beavr_network.schemas.message_builder import CartesianStateBuilder, JointStateBuilder
 
-from .hardware_dataset import _active_sides, _infer_signal_dim, _resolve_control_mode
+from .hardware_recorder import _active_sides, _infer_signal_dim, _resolve_control_mode
 
 logger = logging.getLogger(__name__)
 

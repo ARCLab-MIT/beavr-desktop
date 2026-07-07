@@ -7,7 +7,7 @@ from beavr_configs.robots import load_robot_config
 from beavr_configs.teleop.definitions import ROBOT_DIAGNOSTICS
 from beavr_configs.teleop.diagnostics import RobotCommandStatus
 
-from beavr_desktop.session.hardware_dataset import (
+from beavr_desktop.session.datasets.hardware_recorder import (
     HardwareCameraSource,
     HardwareDatasetRecorder,
     _infer_signal_dim,
@@ -112,9 +112,6 @@ class _FakeCalibrationCamera(_FakeCamera):
                 "camera_matrix": [[3.0, 0.0, 2.0], [0.0, 4.0, 1.5], [0.0, 0.0, 1.0]],
             },
             "depth": None,
-            "internal_extrinsics": None,
-            "physical_extrinsics": None,
-            "physical_extrinsics_status": "not_available_without_external_calibration",
         }
 
 
@@ -138,6 +135,20 @@ class _FakeRecorder:
         self.frames.append((state, action, images, extras or {}))
 
     def finalize(self):
+        self.finalized = True
+
+
+class _BlockingFinalizeRecorder(_FakeRecorder):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.finalize_started = False
+        self.release_finalize = False
+
+    def finalize(self):
+        self.finalize_started = True
+        deadline = time.monotonic() + 1.0
+        while not self.release_finalize and time.monotonic() < deadline:
+            time.sleep(0.01)
         self.finalized = True
 
 
@@ -212,6 +223,94 @@ def test_hardware_dataset_recorder_samples_robot_signals_and_cameras():
     assert all(subscriber.stopped for subscriber in subscribers)
 
 
+def test_hardware_dataset_recorder_can_finalize_asynchronously(tmp_path):
+    _FakeRecorder.instances.clear()
+    blocking_recorder = None
+
+    def recorder_factory(**kwargs):
+        nonlocal blocking_recorder
+        blocking_recorder = _BlockingFinalizeRecorder(**kwargs)
+        return blocking_recorder
+
+    def subscriber_factory(host, port, topic, *, serializer):
+        return _FakeSubscriber(_FakeJointState(np.full(7, float(port), dtype=np.float32)))
+
+    recorder = HardwareDatasetRecorder(
+        dataset_dir=tmp_path / "async-finalize-dataset",
+        robot_names=["arm_xarm7"],
+        laterality=HandSide.right,
+        camera_sources=[
+            HardwareCameraSource(
+                name="front",
+                label="Front",
+                camera=_FakeCamera(),
+                image_size=(4, 5),
+            )
+        ],
+        fps=100,
+        recorder_factory=recorder_factory,
+        subscriber_factory=subscriber_factory,
+        teleop_host="127.0.0.1",
+        input_device="vr",
+    )
+
+    recorder.start()
+    deadline = time.monotonic() + 1.0
+    while recorder.status()["frame_count"] == 0 and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+    started = time.monotonic()
+    recorder.stop(finalize_async=True)
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 0.5
+    assert recorder.status()["active"] is False
+    assert recorder.status()["finalization_state"] == "finalizing"
+    assert blocking_recorder is not None
+    assert blocking_recorder.finalize_started
+
+    blocking_recorder.release_finalize = True
+    recorder.wait_for_finalization(timeout=2.0)
+
+    assert recorder.status()["finalization_state"] == "complete"
+    assert blocking_recorder.finalized
+
+
+def test_hardware_dataset_status_reports_finalization_fields(tmp_path):
+    _FakeRecorder.instances.clear()
+
+    def subscriber_factory(host, port, topic, *, serializer):
+        return _FakeSubscriber(_FakeJointState(np.full(7, float(port), dtype=np.float32)))
+
+    recorder = HardwareDatasetRecorder(
+        dataset_dir=tmp_path / "status-finalization-dataset",
+        robot_names=["arm_xarm7"],
+        laterality=HandSide.right,
+        camera_sources=[
+            HardwareCameraSource(
+                name="front",
+                label="Front",
+                camera=_FakeCamera(),
+                image_size=(4, 5),
+            )
+        ],
+        fps=100,
+        recorder_factory=lambda **kwargs: _FakeRecorder(**kwargs),
+        subscriber_factory=subscriber_factory,
+        teleop_host="127.0.0.1",
+        input_device="vr",
+    )
+
+    recorder.start()
+    status = recorder.status()
+    recorder.stop()
+
+    assert status["finalization_state"] == "recording"
+    assert status["finalization_active"] is False
+    assert status["finalization_last_error"] is None
+    assert "finalized_frame_count" in status
+
+
 def test_hardware_dataset_recorder_passes_camera_calibration_metadata():
     _FakeRecorder.instances.clear()
 
@@ -237,9 +336,6 @@ def test_hardware_dataset_recorder_passes_camera_calibration_metadata():
                     "calibration_status": "ok",
                     "intrinsics": {"fx": 3.0},
                     "depth": None,
-                    "internal_extrinsics": None,
-                    "physical_extrinsics": None,
-                    "physical_extrinsics_status": "not_available_without_external_calibration",
                 },
             ),
             HardwareCameraSource(
@@ -269,7 +365,7 @@ def test_hardware_dataset_recorder_passes_camera_calibration_metadata():
     metadata = _FakeRecorder.instances[-1].kwargs["metadata"]
     hardware_cameras = metadata["beavr"]["hardware_cameras"]
     assert hardware_cameras["version"] == 1
-    assert "camera-to-world" in hardware_cameras["extrinsics_note"]
+    assert "extrinsics_note" not in hardware_cameras
     assert [camera["feature_name"] for camera in hardware_cameras["cameras"]] == ["front", "side"]
 
     front = hardware_cameras["cameras"][0]
@@ -281,15 +377,16 @@ def test_hardware_dataset_recorder_passes_camera_calibration_metadata():
     assert front["fps"] == 30
     assert front["source"] == "realsense_sdk"
     assert front["intrinsics"] == {"fx": 3.0}
-    assert front["physical_extrinsics"] is None
-    assert front["physical_extrinsics_status"] == "not_available_without_external_calibration"
+    assert "internal_extrinsics" not in front
+    assert "physical_extrinsics" not in front
+    assert "physical_extrinsics_status" not in front
 
     side = hardware_cameras["cameras"][1]
     assert side["source"] == "calibration_required"
     assert side["intrinsics"] is None
-    assert side["internal_extrinsics"] is None
-    assert side["physical_extrinsics"] is None
-    assert side["physical_extrinsics_status"] == "not_available_without_external_calibration"
+    assert "internal_extrinsics" not in side
+    assert "physical_extrinsics" not in side
+    assert "physical_extrinsics_status" not in side
 
     _, _, _, extras = _FakeRecorder.instances[-1].frames[0]
     assert "beavr" not in extras

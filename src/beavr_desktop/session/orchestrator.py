@@ -20,8 +20,12 @@ from beavr_configs.teleop.vr import start_vr_monitor, stop_vr_monitor
 from beavr_network.network.utils import fetch_discovery_info, wait_for_server_ready
 
 from .cameras import CAMERA_TYPE_REALSENSE
-from .dataset_replay import DatasetActionPlayer
-from .hardware_dataset import HardwareCameraSource, HardwareDatasetRecorder, make_camera_feature_name
+from .datasets import (
+    DatasetActionPlayer,
+    HardwareCameraSource,
+    HardwareDatasetRecorder,
+    make_camera_feature_name,
+)
 from .hardware_streams import (
     HardwareCameraStreamManager,
     HardwareCameraStreamSpec,
@@ -707,16 +711,16 @@ class SessionOrchestrator:
         return True, f"Recording LeRobot dataset to {recorder.dataset_dir}{camera_text}"
 
     def stop_hardware_dataset_recording(self) -> None:
-        """Stop hardware LeRobot dataset recording and finalize it."""
+        """Stop hardware LeRobot dataset capture and finalize it in the background."""
         recorder = self._hw_dataset_recorder
         if recorder is None:
             return
         try:
-            recorder.stop()
-            logger.info("📼 Hardware dataset saved → %s", recorder.dataset_dir)
+            recorder.stop(finalize_async=True)
+            self._hw_dataset_recorder = recorder
+            logger.info("📼 Hardware dataset finalization started → %s", recorder.dataset_dir)
         except Exception as exc:
             logger.warning("Hardware dataset finalization issue: %s", exc)
-        finally:
             self._hw_dataset_recorder = None
 
     def hardware_dataset_recording_status(self) -> dict:
@@ -740,6 +744,11 @@ class SessionOrchestrator:
                 "camera_stale_counts": {},
                 "last_loop_duration_ms": 0.0,
                 "last_error": None,
+                "finalization_state": "idle",
+                "finalization_active": False,
+                "finalization_message": None,
+                "finalization_last_error": None,
+                "finalized_frame_count": 0,
             }
         return self._hw_dataset_recorder.status()
 
