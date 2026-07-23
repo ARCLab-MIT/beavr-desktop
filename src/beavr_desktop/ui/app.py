@@ -53,7 +53,7 @@ with st.sidebar:
     selected_scene = task_data["selected_scene"]
     hardware_mode = task_data["mode"] == "Hardware"
     robot_data = render_robot_config(selected_scene)
-    teleop_host, remote_mode = render_input_config()
+    teleop_host, remote_mode, finger_curl_correction = render_input_config()
     streaming_data = render_streaming_config(
         selected_scene,
         hardware_mode=hardware_mode,
@@ -68,6 +68,7 @@ config_data = {
     **robot_data,
     "teleop_host": teleop_host,
     "remote_mode": remote_mode,
+    "finger_curl_correction": finger_curl_correction,
     "selected_scene": selected_scene,
     "hardware_mode": hardware_mode,
     "streaming": streaming_data,

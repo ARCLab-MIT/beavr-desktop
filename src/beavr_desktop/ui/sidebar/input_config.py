@@ -1,9 +1,16 @@
 import streamlit as st
 from beavr_configs.network import get_tailscale_ipv4
 from beavr_configs.teleop.defaults import DEFAULT_TELEOP_HOST
+from beavr_configs.teleop.schemas import FingerCurlCorrectionConfig
 
 
-def render_input_config():
+def _finger_curl_correction_config(
+    enabled: bool,
+) -> FingerCurlCorrectionConfig | None:
+    return FingerCurlCorrectionConfig() if enabled else None
+
+
+def render_input_config() -> tuple[str, bool, FingerCurlCorrectionConfig | None]:
     """Render input-related settings in sidebar."""
     st.divider()
     st.subheader("🎮 Input Configuration")
@@ -13,6 +20,13 @@ def render_input_config():
         "Remote Mode (WiFi / Cross-Network)",
         value=False,
         help="Use Tailscale VPN IP instead of local LAN IP. Requires Tailscale installed and running on this machine and the Quest.",
+    )
+    finger_curl_correction = _finger_curl_correction_config(
+        st.toggle(
+            "Camera finger correction (experimental)",
+            value=False,
+            help="Use live camera finger curls to correct the right-hand Quest input.",
+        )
     )
 
     if remote_mode:
@@ -36,4 +50,4 @@ def render_input_config():
         )
         st.caption(f"Auto-detected LAN IP: `{DEFAULT_TELEOP_HOST}`")
 
-    return teleop_host, remote_mode
+    return teleop_host, remote_mode, finger_curl_correction

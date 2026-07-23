@@ -466,6 +466,7 @@ def render_session_control(orchestrator, status, config_data):
                     record_keypoints=record_keypoints,
                     record_teleop_trace=record_trace and not dataset_playback_mode,
                     video_stream=s_cfg["enable_streaming"] if not hardware_mode else False,
+                    finger_curl_correction=config_data.get("finger_curl_correction"),
                 )
 
                 if not hardware_mode:

@@ -235,6 +235,7 @@ class ProcessManager:
             record_keypoints=config.record_keypoints,
             record_teleop_trace=config.record_teleop_trace,
             video_stream=config.video_stream,
+            finger_curl_correction=config.finger_curl_correction,
         )
 
         # Build component configurations so we can inspect ports
