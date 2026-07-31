@@ -231,6 +231,7 @@ class ProcessManager:
             enable_keyboard_broadcaster=False,  # Desktop handles keyboard input
             input_device=InputDevice(config.input_device) if config.input_device else None,
             remote_mode=config.remote_mode,
+            kalman_enabled=config.kalman_enabled,
             start_paused=config.start_paused,
             record_keypoints=config.record_keypoints,
             record_teleop_trace=config.record_teleop_trace,

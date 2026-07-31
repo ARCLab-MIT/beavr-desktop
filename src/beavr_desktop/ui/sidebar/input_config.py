@@ -4,10 +4,25 @@ from beavr_configs.teleop.defaults import DEFAULT_TELEOP_HOST
 from beavr_configs.teleop.schemas import FingerCurlCorrectionConfig
 
 
+def _kalman_enabled_for_remote_mode(remote_mode: bool) -> bool:
+    """Preserve dropout prediction for remote hand-only desktop sessions.
+
+    Arm sessions disable detector-side prediction in the teleop component builder
+    because their continuous SE(3) reference already reconstructs packet gaps.
+    """
+    return remote_mode
+
+
 def _finger_curl_correction_config(
     enabled: bool,
 ) -> FingerCurlCorrectionConfig | None:
-    return FingerCurlCorrectionConfig() if enabled else None
+    if not enabled:
+        return None
+    return FingerCurlCorrectionConfig(
+        fingers=["thumb", "index", "middle", "ring"],
+        weight=1.0,
+        more_closed_only=True,
+    )
 
 
 def render_input_config() -> tuple[str, bool, FingerCurlCorrectionConfig | None]:

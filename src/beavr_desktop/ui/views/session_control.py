@@ -16,6 +16,7 @@ from beavr_desktop.ui.components.keyboard_panel import (
     cleanup_broadcaster_in_session,
     init_broadcaster_in_session,
 )
+from beavr_desktop.ui.sidebar.input_config import _kalman_enabled_for_remote_mode
 
 logger = logging.getLogger(__name__)
 
@@ -409,7 +410,8 @@ def render_session_control(orchestrator, status, config_data):
         "Video: record camera stream to /tmp/beavr_video_*.mp4."
         if dataset_playback_mode
         else "Off: no recording. "
-        "Keypoints: save post-filter hand keypoints to /tmp/beavr_keypoints_*.npz. "
+        "Keypoints: save post-filter Quest keypoints and aligned received camera curls "
+        "to /tmp/beavr_keypoints.npz. "
         "Trace: also save arm operator command traces to /tmp/beavr_teleop_trace_*.csv. "
         "Video: record camera stream to /tmp/beavr_video_*.mp4."
     )
@@ -462,6 +464,7 @@ def render_session_control(orchestrator, status, config_data):
                     input_device="none" if dataset_playback_mode else "vr",
                     sim_env=not hardware_mode,
                     remote_mode=remote_mode,
+                    kalman_enabled=_kalman_enabled_for_remote_mode(remote_mode),
                     start_paused=True,
                     record_keypoints=record_keypoints,
                     record_teleop_trace=record_trace and not dataset_playback_mode,

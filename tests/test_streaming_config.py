@@ -1,3 +1,6 @@
+from contextlib import nullcontext
+
+import beavr_desktop.ui.sidebar.streaming_config as streaming_config
 from beavr_desktop.ui.sidebar.streaming_config import (
     _camera_options,
     _hardware_camera_role_defaults,
@@ -117,3 +120,46 @@ def test_hardware_camera_role_defaults_preserve_existing_roles_when_available():
     assert primary_id == "left"
     assert secondary_id == "right"
     assert extra_ids == ["depth"]
+
+
+def test_sim_defaults_to_camera_streaming(monkeypatch):
+    """A new simulation session should expose its camera stream by default."""
+
+    class FakeStreamlit:
+        def divider(self):
+            pass
+
+        def subheader(self, _label):
+            pass
+
+        def toggle(self, _label, *, value, help):
+            return value
+
+        def info(self, _message):
+            pass
+
+        def checkbox(self, _label, *, value):
+            return value
+
+        def expander(self, _label, *, expanded):
+            return nullcontext()
+
+        def number_input(self, _label, *, value, step, help):
+            return value
+
+    monkeypatch.setattr(streaming_config, "st", FakeStreamlit())
+    monkeypatch.setattr(
+        streaming_config,
+        "_render_camera_multiselect",
+        lambda *args, **kwargs: ["overhead"],
+    )
+    monkeypatch.setattr(
+        streaming_config,
+        "_render_common_stream_settings",
+        lambda **kwargs: (640, 480, 30, 8_000_000),
+    )
+
+    result = streaming_config.render_streaming_config(hardware_mode=False)
+
+    assert result["enable_streaming"] is True
+    assert result["use_viewer"] is False
